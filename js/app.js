@@ -886,7 +886,14 @@
       <div class="page-head">
         <div>
           <h1 class="page-title">${esc(st.profile.name)}'s Phase I Command Center</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref date <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v2</span></p>
+          ${ev.calendarStatus?.active || ev.calendarStatus?.next ? `
+            <div class="row-meta" style="margin-top:6px;">
+              ${ev.calendarStatus.active ? `<span class="badge ${ev.calendarStatus.active.kind === "EXAM" ? "badge-danger" : ev.calendarStatus.active.kind === "VACATION" || ev.calendarStatus.active.kind === "STUDY_HOLIDAY" ? "badge-warn" : "badge-accent"}">NOW: ${esc(ev.calendarStatus.active.label)}</span>` : ""}
+              ${ev.calendarStatus.next ? `<span class="badge">NEXT: ${esc(ev.calendarStatus.next.label)} IN ${ev.calendarStatus.next.daysUntil}D (${esc(ev.calendarStatus.next.from)})</span>` : ""}
+              <button class="btn btn-xs" id="dashOpenCalBtn">Calendar</button>
+            </div>
+          ` : ""}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm" id="dashLogStudy">+ Study Log</button>
@@ -1403,6 +1410,7 @@
         </div>
         <div class="seg-group">
           <button class="seg-btn ${ui.examSub === "PLANNER" ? "active" : ""}" data-exsub="PLANNER">Upcoming (${ev.examAnalyses.length})</button>
+          <button class="seg-btn ${ui.examSub === "CALENDAR" ? "active" : ""}" data-exsub="CALENDAR">Calendar</button>
           <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQs (1,240)</button>
           <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Blueprint</button>
         </div>
@@ -1511,6 +1519,52 @@
             <button class="btn btn-primary" id="exEmptyAddBtn">+ Add First Upcoming Exam</button>
           </div>
         `}
+      `;
+    }
+
+    if (ui.examSub === "CALENDAR") {
+      const cal = ui.data.calendar || { blocks: [] };
+      const blocks = cal.blocks || [];
+      return header + `
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Official MTMC Academic Calendar · PY I (2026–2027)</h2>
+              <div class="muted mono" style="font-size:10.5px;">${esc(cal.source || "MTMC Jamshedpur")}</div>
+            </div>
+            <span class="badge badge-accent">REF ${esc(ev.refDate)}</span>
+          </div>
+          <div class="table-wrap">
+            <table class="bbs">
+              <thead><tr><th>Block / Activity</th><th>From</th><th>To</th><th>Duration</th><th>Status</th></tr></thead>
+              <tbody>
+                ${blocks.map((b) => {
+                  const isNow = ev.refDate >= b.from && ev.refDate <= b.to;
+                  const daysTo = Engine.daysBetween(ev.refDate, b.from);
+                  const isPast = ev.refDate > b.to;
+                  const kindCls = b.kind === "EXAM" ? "badge-danger" : b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY" ? "badge-warn" : b.kind === "TEACHING" ? "badge-accent" : "badge-cold";
+                  return `
+                    <tr style="${isNow ? "background:var(--accent-soft);" : ""}">
+                      <td>
+                        <div class="fw-600">${esc(b.label)}</div>
+                        ${b.note ? `<div class="muted mono" style="font-size:10.5px;margin-top:2px;">${esc(b.note)}</div>` : ""}
+                      </td>
+                      <td class="mono" style="white-space:nowrap;">${esc(b.from)}</td>
+                      <td class="mono" style="white-space:nowrap;">${esc(b.to)}</td>
+                      <td class="mono" style="white-space:nowrap;">${esc(b.duration || "")}</td>
+                      <td style="white-space:nowrap;">
+                        ${isNow ? `<span class="badge badge-ok">ACTIVE NOW</span>` : isPast ? `<span class="badge badge-cold">DONE</span>` : `<span class="badge ${kindCls}">IN ${daysTo}D</span>`}
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="callout" style="font-size:12px;">
+          All official 1st, 2nd &amp; 3rd Sessional exams and the Phase I University Exam are automatically synced into <strong>Upcoming</strong> and factored into your <strong>Daily Priority To-Do</strong>. You can edit any exam's topics anytime without losing your changes.
+        </div>
       `;
     }
 
@@ -1864,6 +1918,8 @@
     if (dAddTodo) dAddTodo.onclick = openAddTodoModal;
     const dOpenPl = document.getElementById("dashOpenPlanner");
     if (dOpenPl) dOpenPl.onclick = () => { ui.examSub = "PLANNER"; setTab("exam"); };
+    const dOpenCal = document.getElementById("dashOpenCalBtn");
+    if (dOpenCal) dOpenCal.onclick = () => { ui.examSub = "CALENDAR"; setTab("exam"); };
     const tDoneBtn = document.getElementById("toggleDoneTodayBtn");
     if (tDoneBtn) tDoneBtn.onclick = () => { ui.showDoneToday = !ui.showDoneToday; render(); };
 
@@ -2082,13 +2138,17 @@
     });
 
     try {
-      const [competencies, schedule, pyqs, examPattern] = await Promise.all([
+      const [competencies, schedule, pyqs, examPattern, calendar] = await Promise.all([
         fetch("./data/competencies.json").then((r) => r.json()),
         fetch("./data/schedule.json").then((r) => r.json()),
         fetch("./data/pyqs.json").then((r) => r.json()),
         fetch("./data/exam_pattern.json").then((r) => r.json()),
+        fetch("./data/academic_calendar.json").then((r) => r.json()).catch(() => ({ blocks: [], exams: [] })),
       ]);
-      ui.data = { competencies, schedule, pyqs, examPattern };
+      ui.data = { competencies, schedule, pyqs, examPattern, calendar };
+      if (calendar && Array.isArray(calendar.exams)) {
+        Store.ensureCalendarExams(calendar.exams);
+      }
       render();
       // Silently smart-sync on startup if signed in to Supabase
       if (Sync.getConfig().signedIn) {

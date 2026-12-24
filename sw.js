@@ -2,20 +2,21 @@
  * Strictly caches static app assets only.
  * Never caches Supabase API/Auth requests and never touches localStorage user data.
  */
-const CACHE_NAME = "py1-command-v1";
+const CACHE_NAME = "py1-command-v2";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
-  "./manifest.webmanifest",
-  "./css/styles.css",
-  "./js/store.js",
-  "./js/sync.js",
-  "./js/engine.js",
-  "./js/app.js",
+  "./manifest.webmanifest?v=20261224-2",
+  "./css/styles.css?v=20261224-2",
+  "./js/store.js?v=20261224-2",
+  "./js/sync.js?v=20261224-2",
+  "./js/engine.js?v=20261224-2",
+  "./js/app.js?v=20261224-2",
   "./data/competencies.json",
   "./data/schedule.json",
   "./data/pyqs.json",
   "./data/exam_pattern.json",
+  "./data/academic_calendar.json",
   "./icons/icon.svg",
   "./icons/icon-32.png",
   "./icons/icon-192.png",
@@ -44,11 +45,8 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Only handle same-origin app assets; never intercept Supabase / external APIs
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML / JS / CSS / JSON so updates land quickly when online,
-  // falling back immediately to cached copy when offline.
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -61,8 +59,11 @@ self.addEventListener("fetch", (event) => {
       .catch(() =>
         caches.match(req).then((cached) => {
           if (cached) return cached;
-          if (req.mode === "navigate") return caches.match("./index.html");
-          return Response.error();
+          return caches.match(req, { ignoreSearch: true }).then((alt) => {
+            if (alt) return alt;
+            if (req.mode === "navigate") return caches.match("./index.html");
+            return Response.error();
+          });
         })
       )
   );

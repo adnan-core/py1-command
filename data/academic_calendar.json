@@ -1,0 +1,37 @@
+{
+  "institution": "Manipal Tata Medical College, Jamshedpur (MAHE)",
+  "batch": "PY I MBBS · Batch 2026–2027",
+  "source": "Academic Calendar for PY I MBBS Students - Batch 2026 - 2027 (signed 05/10/2026)",
+  "blocks": [
+    { "id": "orientation", "label": "Orientation & Foundation Course", "kind": "ORIENTATION", "from": "2026-09-26", "to": "2026-10-11", "duration": "2 weeks 1 day" },
+    { "id": "block1", "label": "Block 1: Teaching Period", "kind": "TEACHING", "from": "2026-10-12", "to": "2027-01-20", "duration": "13 weeks 3 days" },
+    { "id": "vac1", "label": "Winter Vacation", "kind": "VACATION", "from": "2026-12-25", "to": "2027-01-03", "duration": "10 days" },
+    { "id": "s1_theory", "label": "1st Sessional Examination — Theory", "kind": "EXAM", "from": "2027-01-21", "to": "2027-01-23", "duration": "3 days", "note": "AN: 21 Jan · PY: 22 Jan · BC: 23 Jan" },
+    { "id": "s1_prac", "label": "1st Sessional Examination — Practical", "kind": "EXAM", "from": "2027-01-25", "to": "2027-01-30", "duration": "5 days" },
+    { "id": "block2", "label": "Block 2: Teaching Period", "kind": "TEACHING", "from": "2027-02-01", "to": "2027-04-20", "duration": "11 weeks 2 days" },
+    { "id": "s2_theory", "label": "2nd Sessional Examination — Theory", "kind": "EXAM", "from": "2027-04-21", "to": "2027-04-24", "duration": "4 days", "note": "AN: 21 Apr · PY: 22 Apr · BC: 23 Apr · CM: 24 Apr" },
+    { "id": "s2_prac", "label": "2nd Sessional Examination — Practical", "kind": "EXAM", "from": "2027-04-26", "to": "2027-04-30", "duration": "5 days" },
+    { "id": "block3", "label": "Block 3: Teaching Period", "kind": "TEACHING", "from": "2027-05-01", "to": "2027-07-26", "duration": "11 weeks 1 day" },
+    { "id": "vac2", "label": "Summer Vacation", "kind": "VACATION", "from": "2027-06-13", "to": "2027-06-20", "duration": "8 days", "note": "Handwritten correction to 8 days on official calendar" },
+    { "id": "s3_theory", "label": "3rd Sessional Examination — Theory", "kind": "EXAM", "from": "2027-07-27", "to": "2027-08-03", "duration": "6 days", "note": "AN: 27–28 Jul · PY: 30–31 Jul · BC: 2–3 Aug" },
+    { "id": "s3_prac", "label": "3rd Sessional Examination — Practical", "kind": "EXAM", "from": "2027-08-04", "to": "2027-08-09", "duration": "5 days" },
+    { "id": "study_hol", "label": "Study Holidays (Preparatory Leave)", "kind": "STUDY_HOLIDAY", "from": "2027-08-10", "to": "2027-08-29", "duration": "20 days" },
+    { "id": "univ", "label": "University Examinations (with results, vacation)", "kind": "EXAM", "from": "2027-08-30", "to": "2027-09-30", "duration": "30/08/2027 onwards" },
+    { "id": "phase2", "label": "Second Professional Year Begins", "kind": "MILESTONE", "from": "2027-10-01", "to": "2027-10-01", "duration": "October 2027" }
+  ],
+  "exams": [
+    { "id": "cal_s1_an_th", "name": "1st Sessional — Anatomy Theory", "subject": "AN", "type": "Sessional", "date": "2027-01-21", "notes": "Official MTMC Academic Calendar (Block 1). Auto-scoped to taught Block 1 competencies until you refine topics." },
+    { "id": "cal_s1_py_th", "name": "1st Sessional — Physiology Theory", "subject": "PY", "type": "Sessional", "date": "2027-01-22", "notes": "Official MTMC Academic Calendar (Block 1). Auto-scoped to taught Block 1 competencies until you refine topics." },
+    { "id": "cal_s1_bc_th", "name": "1st Sessional — Biochemistry Theory", "subject": "BC", "type": "Sessional", "date": "2027-01-23", "notes": "Official MTMC Academic Calendar (Block 1). Auto-scoped to taught Block 1 competencies until you refine topics." },
+    { "id": "cal_s1_prac", "name": "1st Sessional — Practicals (AN/PY/BC)", "subject": "AN", "type": "Practical", "date": "2027-01-25", "notes": "25–30 Jan 2027 (5 days). Official MTMC Academic Calendar." },
+    { "id": "cal_s2_an_th", "name": "2nd Sessional — Anatomy Theory", "subject": "AN", "type": "Sessional", "date": "2027-04-21", "notes": "Official MTMC Academic Calendar (Block 2)." },
+    { "id": "cal_s2_py_th", "name": "2nd Sessional — Physiology Theory", "subject": "PY", "type": "Sessional", "date": "2027-04-22", "notes": "Official MTMC Academic Calendar (Block 2)." },
+    { "id": "cal_s2_bc_th", "name": "2nd Sessional — Biochemistry Theory", "subject": "BC", "type": "Sessional", "date": "2027-04-23", "notes": "Official MTMC Academic Calendar (Block 2)." },
+    { "id": "cal_s2_prac", "name": "2nd Sessional — Practicals (AN/PY/BC)", "subject": "AN", "type": "Practical", "date": "2027-04-26", "notes": "26–30 Apr 2027 (5 days). Official MTMC Academic Calendar." },
+    { "id": "cal_s3_an_th", "name": "3rd Sessional — Anatomy Theory (P1 & P2)", "subject": "AN", "type": "Sessional", "date": "2027-07-27", "notes": "27 & 28 Jul 2027. Official MTMC Academic Calendar (Block 3)." },
+    { "id": "cal_s3_py_th", "name": "3rd Sessional — Physiology Theory (P1 & P2)", "subject": "PY", "type": "Sessional", "date": "2027-07-30", "notes": "30 & 31 Jul 2027. Official MTMC Academic Calendar (Block 3)." },
+    { "id": "cal_s3_bc_th", "name": "3rd Sessional — Biochemistry Theory (P1 & P2)", "subject": "BC", "type": "Sessional", "date": "2027-08-02", "notes": "2 & 3 Aug 2027. Official MTMC Academic Calendar (Block 3)." },
+    { "id": "cal_s3_prac", "name": "3rd Sessional — Practicals (AN/PY/BC)", "subject": "AN", "type": "Practical", "date": "2027-08-04", "notes": "04–09 Aug 2027 (5 days). Official MTMC Academic Calendar." },
+    { "id": "cal_univ_mbbs", "name": "University Exam — Phase I MBBS", "subject": "AN", "type": "University Mock", "date": "2027-08-30", "notes": "30 Aug 2027 onwards (Study holidays: 10–29 Aug 2027). Official MTMC Academic Calendar." }
+  ]
+}

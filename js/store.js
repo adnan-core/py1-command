@@ -48,6 +48,8 @@
       todoDone: {},
       // customTodos = [{ id, date, subject, priority: 'CRITICAL'|'HIGH'|'NORMAL', title, note, done, createdAt, doneAt }]
       customTodos: [],
+      // seededCalendarIds tracks official calendar exams already imported (so user deletions stay deleted!)
+      seededCalendarIds: [],
     };
   }
 
@@ -66,6 +68,7 @@
       exams: Array.isArray(raw.exams) ? raw.exams : [],
       todoDone: raw.todoDone && typeof raw.todoDone === "object" ? raw.todoDone : {},
       customTodos: Array.isArray(raw.customTodos) ? raw.customTodos : [],
+      seededCalendarIds: Array.isArray(raw.seededCalendarIds) ? raw.seededCalendarIds : [],
       attendance: {
         AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
         PY: { ...def.attendance.PY, ...(raw.attendance?.PY || {}) },
@@ -241,6 +244,39 @@
     save();
   }
 
+  /** Non-destructively import official Academic Calendar exams once (never overwrites user edits or deletions). */
+  function ensureCalendarExams(calExams) {
+    if (!Array.isArray(calExams) || !calExams.length) return 0;
+    const seeded = new Set(state.seededCalendarIds || []);
+    const existingIds = new Set((state.exams || []).map((e) => e.id));
+    let added = 0;
+    calExams.forEach((ce) => {
+      if (!ce.id || seeded.has(ce.id)) return;
+      seeded.add(ce.id);
+      if (!existingIds.has(ce.id)) {
+        state.exams.push({
+          id: ce.id,
+          name: ce.name,
+          subject: ce.subject || "AN",
+          type: ce.type || "Sessional",
+          date: ce.date,
+          topicNums: [],
+          codesText: "",
+          pyqChapters: [],
+          notes: ce.notes || "",
+          source: "calendar",
+        });
+        added++;
+      }
+    });
+    if (added > 0 || seeded.size !== (state.seededCalendarIds || []).length) {
+      state.seededCalendarIds = Array.from(seeded);
+      state.exams.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+      save();
+    }
+    return added;
+  }
+
   function toggleTodoDone(dateISO, taskMeta) {
     const day = dateISO || getRefDate();
     if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") {
@@ -349,6 +385,7 @@
     addStudyLog,
     upsertExam,
     deleteExam,
+    ensureCalendarExams,
     toggleTodoDone,
     addCustomTodo,
     toggleCustomTodo,

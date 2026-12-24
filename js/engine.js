@@ -503,9 +503,24 @@
       }
     });
 
-    // Vacation catch-up mode: manual "on" / "off" or auto when no classes scheduled in next 3 days
+    // Calendar awareness (official MTMC 2026-2027 Academic Calendar)
+    const calBlocks = (data.calendar && Array.isArray(data.calendar.blocks)) ? data.calendar.blocks : [];
+    const activeBlocks = calBlocks.filter((b) => refDate >= b.from && refDate <= b.to);
+    const activeSpecial = activeBlocks.find((b) => b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY" || b.kind === "EXAM") || activeBlocks[0] || null;
+    const inCalVacation = activeBlocks.some((b) => b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY");
+    const nextBlock = calBlocks
+      .filter((b) => b.from > refDate && (b.kind === "EXAM" || b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY" || b.kind === "MILESTONE"))
+      .sort((a, b) => a.from.localeCompare(b.from))[0] || null;
+    const calendarStatus = {
+      active: activeSpecial,
+      teachingBlock: activeBlocks.find((b) => b.kind === "TEACHING") || null,
+      inVacation: inCalVacation,
+      next: nextBlock ? { ...nextBlock, daysUntil: daysBetween(refDate, nextBlock.from) } : null,
+    };
+
+    // Vacation catch-up mode: manual "on" / "off" or auto from Academic Calendar or 0 classes in next 3 days
     const vmPref = state.profile.vacationMode || "auto";
-    const isVacation = vmPref === "on" || (vmPref === "auto" && classesNext3d.length === 0);
+    const isVacation = vmPref === "on" || (vmPref === "auto" && (inCalVacation || classesNext3d.length === 0));
     const vacBoost = isVacation ? 10 : 0;
 
     // 1-Week Ahead Target Radar (real scheduled classes if available, else projected next syllabus per subject)
@@ -942,6 +957,7 @@
       batch,
       isVacation,
       vmPref,
+      calendarStatus,
       aheadRadar,
       priorityReason,
       overallScore,
