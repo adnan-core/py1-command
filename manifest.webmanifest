@@ -1,0 +1,38 @@
+{
+  "name": "PY1 Command — MBBS Phase I Study Tracker",
+  "short_name": "PY1 Command",
+  "description": "Personal MBBS Phase I (Batch B1) CBME 2024, Class Schedule, KMC/MAHE PYQs, Exam Analyzer & Daily Priority To-Do Tracker.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0f4c81",
+  "background_color": "#0c1016",
+  "categories": ["education", "medical", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

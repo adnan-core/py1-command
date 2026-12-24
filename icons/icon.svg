@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1862a2"/>
+      <stop offset="100%" stop-color="#0a2642"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" rx="60" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="60" fill="url(#grid)"/>
+  <rect x="44" y="44" width="424" height="424" rx="18" fill="rgba(8,30,52,0.54)" stroke="rgba(147,197,253,0.38)" stroke-width="5"/>
+  <!-- Medical cross -->
+  <rect x="91" y="73" width="18" height="52" fill="#f8fafc"/>
+  <rect x="74" y="90" width="52" height="18" fill="#f8fafc"/>
+  <!-- Header label + live dot -->
+  <text x="148" y="109" font-family="ui-monospace, Menlo, Consolas, monospace" font-weight="700" font-size="31" fill="#bfdbfe" letter-spacing="1">MBBS · B1</text>
+  <circle cx="422" cy="99" r="13" fill="#4ade80"/>
+  <line x1="78" y1="143" x2="434" y2="143" stroke="rgba(147,197,253,0.28)" stroke-width="2.5"/>
+  <!-- Main monogram -->
+  <text x="256" y="294" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-weight="700" font-size="162" fill="#041222" opacity="0.7" letter-spacing="2">PY1</text>
+  <text x="256" y="289" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-weight="700" font-size="162" fill="#f8fafc" letter-spacing="2">PY1</text>
+  <text x="256" y="352" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="36" fill="#bfdbfe" letter-spacing="4">COMMAND</text>
+  <!-- 3-subject bar: AN | PY | BC -->
+  <rect x="84" y="401" width="108" height="31" rx="7" fill="#60a5fa"/>
+  <rect x="202" y="401" width="108" height="31" rx="7" fill="#2dd4bf"/>
+  <rect x="320" y="401" width="108" height="31" rx="7" fill="#fb923c"/>
+</svg>

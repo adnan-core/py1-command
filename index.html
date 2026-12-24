@@ -4,8 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f4c81">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PY1 Command">
   <meta name="description" content="Personal MBBS Phase I (Batch B1) Study Command Center — MTMC Jamshedpur · NMC CBME 2024 + Class Schedule + KMC/MAHE Exam Intelligence + Adaptive Readiness Tracker">
   <title>PY1 Command — MBBS Phase I Study Tracker (Batch B1)</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/icon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
   <link rel="stylesheet" href="./css/styles.css">
 </head>
 <body>
@@ -29,6 +37,7 @@
 
       <div class="topbar-actions">
         <span class="badge badge-accent hidden-xs" id="topBatchBadge">B1</span>
+        <button class="btn btn-sm btn-primary hidden" id="btnInstallApp" title="Install PY1 Command App">Install</button>
         <button class="btn btn-sm" id="btnSyncBadge" title="Cloud Sync Status"><span class="dot dot-warn" id="syncDot"></span><span id="syncText">LOCAL</span></button>
         <button class="btn btn-sm" id="btnQuickMarks" title="Log Exam or Test Marks">+ Marks</button>
         <button class="btn btn-sm" id="btnSettings" title="Settings & Backup">Data</button>
