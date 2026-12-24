@@ -47,11 +47,30 @@
     return () => statusListeners.delete(fn);
   }
 
+  const SYNTH_DOMAIN = "@py1.local";
+
+  function toAuthEmail(usernameOrEmail) {
+    const raw = String(usernameOrEmail || "").trim().toLowerCase();
+    if (!raw) throw new Error("Enter a username");
+    if (raw.includes("@")) return raw;
+    if (!/^[a-z0-9._-]{3,32}$/.test(raw)) {
+      throw new Error("Username: 3–32 chars (letters, numbers, . _ -)");
+    }
+    return raw + SYNTH_DOMAIN;
+  }
+
+  function displayUser(email) {
+    const s = String(email || "");
+    return s.endsWith(SYNTH_DOMAIN) ? s.slice(0, -SYNTH_DOMAIN.length) : s;
+  }
+
   function getConfig() {
+    const rawEmail = cfg.session?.user?.email || "";
     return {
       url: cfg.url,
       anonKey: cfg.anonKey,
-      email: cfg.session?.user?.email || "",
+      username: displayUser(rawEmail),
+      email: rawEmail,
       signedIn: !!(cfg.url && cfg.anonKey && cfg.session?.access_token),
       lastSync: cfg.lastSync || "",
     };
@@ -118,12 +137,14 @@
     return cfg.session.access_token;
   }
 
-  async function signUp(email, password) {
+  async function signUp(username, password) {
     if (!cfg.url || !cfg.anonKey) throw new Error("Enter Supabase Project URL and Anon Key first");
+    const email = toAuthEmail(username);
+    if (!password || password.length < 6) throw new Error("Password must be at least 6 characters");
     const resp = await fetch(`${cfg.url}/auth/v1/signup`, {
       method: "POST",
       headers: baseHeaders(null),
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify({ email, password, data: { username: displayUser(email) } }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error_description || data.msg || data.message || `Sign up failed (${resp.status})`);
@@ -133,32 +154,38 @@
         access_token: data.access_token,
         refresh_token: data.refresh_token,
         expires_at: data.expires_at || (nowSec + (data.expires_in || 3600)),
-        user: data.user || { email: email.trim() },
+        user: data.user || { email },
       };
       saveCfg();
       setStatus("synced", "Signed in");
-      return { needsConfirm: false, email: cfg.session.user.email };
+      return { needsConfirm: false, username: displayUser(cfg.session.user.email) };
     }
-    return { needsConfirm: true, email: email.trim() };
+    return { needsConfirm: true, username: displayUser(email) };
   }
 
-  async function signIn(email, password) {
+  async function signIn(username, password) {
     if (!cfg.url || !cfg.anonKey) throw new Error("Enter Supabase Project URL and Anon Key first");
+    const email = toAuthEmail(username);
+    if (!password) throw new Error("Enter your password");
     const resp = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
       method: "POST",
       headers: baseHeaders(null),
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify({ email, password }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.access_token) {
-      throw new Error(data.error_description || data.msg || data.message || `Sign in failed (${resp.status})`);
+      const msg = data.error_description || data.msg || data.message || `Sign in failed (${resp.status})`;
+      if (/email not confirmed/i.test(msg)) {
+        throw new Error("Turn OFF 'Confirm email' in Supabase -> Auth -> Providers -> Email");
+      }
+      throw new Error(msg);
     }
     const nowSec = Math.floor(Date.now() / 1000);
     cfg.session = {
       access_token: data.access_token,
       refresh_token: data.refresh_token,
       expires_at: data.expires_at || (nowSec + (data.expires_in || 3600)),
-      user: data.user || { email: email.trim() },
+      user: data.user || { email },
     };
     saveCfg();
     setStatus("synced", "Signed in");

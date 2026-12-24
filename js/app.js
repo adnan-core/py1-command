@@ -351,8 +351,8 @@
     const body = `
       <div class="callout ${cfg.signedIn ? "callout-ok" : ""}">
         ${cfg.signedIn
-          ? `Signed in as <strong>${esc(cfg.email)}</strong> · Last synced: <span class="mono">${esc(lastTxt)}</span>`
-          : `Connect your free <strong>Supabase</strong> project to auto-sync marks, mastery, notes &amp; attendance across phone and laptop. Keys stay only in this browser.`}
+          ? `Signed in as <strong class="mono">${esc(cfg.username)}</strong> · Last synced: <span class="mono">${esc(lastTxt)}</span>`
+          : `Sign in with a simple <strong>username + password</strong> to auto-sync marks, mastery, notes &amp; attendance across phone and laptop.`}
       </div>
 
       <div class="form-grid" style="grid-template-columns:1fr;">
@@ -368,15 +368,15 @@
 
       ${!cfg.signedIn ? `
         <div class="card card-tight" style="background:var(--surface-2);">
-          <div class="label" style="margin-bottom:8px;">Account (Email + Password)</div>
+          <div class="label" style="margin-bottom:8px;">Account (Username + Password)</div>
           <div class="form-grid">
             <div>
-              <label class="label" for="sbEmail">Email</label>
-              <input class="input" type="email" id="sbEmail" placeholder="you@example.com">
+              <label class="label" for="sbEmail">Username</label>
+              <input class="input mono" type="text" id="sbEmail" autocapitalize="none" autocomplete="username" placeholder="e.g. adnan">
             </div>
             <div>
               <label class="label" for="sbPass">Password</label>
-              <input class="input" type="password" id="sbPass" placeholder="Min 6 characters">
+              <input class="input" type="password" id="sbPass" autocomplete="current-password" placeholder="Min 6 characters">
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
@@ -395,12 +395,7 @@
       `}
 
       <div class="callout" style="font-size:11.5px;">
-        <strong>One-time setup (2 min):</strong>
-        <ol style="margin:5px 0 0 18px;padding:0;">
-          <li>Create a free project at <span class="mono">supabase.com</span>.</li>
-          <li>Open <strong>SQL Editor</strong> → run <a href="./supabase_setup.sql" target="_blank" rel="noopener">supabase_setup.sql</a> (creates private RLS table <code>py1_state</code>).</li>
-          <li>Copy <strong>Project URL</strong> &amp; <strong>anon/publishable key</strong> from Project Settings → API, paste above, and click <strong>Create Account</strong> (or Sign In).</li>
-        </ol>
+        <strong>One-time note for username login:</strong> In Supabase Dashboard → <strong>Authentication → Sign In / Providers → Email</strong>, turn <strong>OFF</strong> <em>Confirm email</em> and save. (Table <code>py1_state</code> from <a href="./supabase_setup.sql" target="_blank" rel="noopener">supabase_setup.sql</a> is already active.)
       </div>
     `;
     openModal("Supabase Cloud Sync", body, `<button class="btn" id="sbCloseBtn">Close</button>`);
@@ -439,10 +434,10 @@
         const pass = document.getElementById("sbPass").value;
         const r = await Sync.signUp(email, pass);
         if (r.needsConfirm) {
-          toast("Check your email to confirm account, then Sign In");
+          toast("Turn OFF 'Confirm email' in Supabase Auth → Email, then Sign In");
         } else {
           await Sync.smartSync(Store);
-          toast("Account created & synced!");
+          toast(`Account '${r.username}' created & synced!`);
           closeModal();
           render();
         }
