@@ -15,6 +15,7 @@
   function defaultState() {
     return {
       version: 1,
+      updatedAt: "",
       theme: "light",
       profile: {
         name: "Adnan",
@@ -75,15 +76,31 @@
     }
   }
 
-  function save() {
+  function save(opts) {
+    const isCloudApply = opts && opts.fromCloud;
+    if (!isCloudApply) {
+      state.updatedAt = new Date().toISOString();
+    }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
       console.warn("Failed to persist state:", e);
     }
     listeners.forEach((fn) => {
-      try { fn(state); } catch (_) {}
+      try { fn(state, { fromCloud: !!isCloudApply }); } catch (_) {}
     });
+    if (!isCloudApply && global.PY1Sync) {
+      global.PY1Sync.schedulePush(global.PY1Store);
+    }
+  }
+
+  function applyCloudState(cloudData, cloudUpdatedAt) {
+    const theme = state.theme;
+    state = mergeDefaults(cloudData);
+    state.updatedAt = cloudUpdatedAt || cloudData.updatedAt || new Date().toISOString();
+    if (!cloudData.theme) state.theme = theme;
+    document.documentElement.setAttribute("data-theme", state.theme);
+    save({ fromCloud: true });
   }
 
   function get() {
@@ -221,6 +238,7 @@
     addStudyLog,
     exportJSON,
     importJSON,
+    applyCloudState,
     resetAll,
   };
 })(window);

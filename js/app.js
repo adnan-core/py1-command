@@ -3,6 +3,7 @@
  */
 (function () {
   const Store = window.PY1Store;
+  const Sync = window.PY1Sync;
   const Engine = window.PY1Engine;
 
   const ui = {
@@ -324,6 +325,172 @@
     };
   }
 
+  function updateSyncBadge(s) {
+    const dot = document.getElementById("syncDot");
+    const txt = document.getElementById("syncText");
+    if (!dot || !txt) return;
+    const st = s || Sync.getStatus();
+    dot.className = "dot " + (
+      st.state === "synced" ? "dot-ok" :
+      st.state === "syncing" ? "dot-warn dot-pulse" :
+      st.state === "error" ? "dot-danger" :
+      "dot-warn"
+    );
+    txt.textContent = (
+      st.state === "synced" ? "SYNCED" :
+      st.state === "syncing" ? "SYNC..." :
+      st.state === "error" ? "ERR" :
+      st.state === "offline" ? "OFFLINE" :
+      "LOCAL"
+    );
+  }
+
+  function openSyncModal() {
+    const cfg = Sync.getConfig();
+    const lastTxt = cfg.lastSync ? new Date(cfg.lastSync).toLocaleString("en-IN") : "Never";
+    const body = `
+      <div class="callout ${cfg.signedIn ? "callout-ok" : ""}">
+        ${cfg.signedIn
+          ? `Signed in as <strong>${esc(cfg.email)}</strong> · Last synced: <span class="mono">${esc(lastTxt)}</span>`
+          : `Connect your free <strong>Supabase</strong> project to auto-sync marks, mastery, notes &amp; attendance across phone and laptop. Keys stay only in this browser.`}
+      </div>
+
+      <div class="form-grid" style="grid-template-columns:1fr;">
+        <div>
+          <label class="label" for="sbUrl">Supabase Project URL</label>
+          <input class="input mono" id="sbUrl" placeholder="https://xxxxxxxxxxxx.supabase.co" value="${esc(cfg.url)}">
+        </div>
+        <div>
+          <label class="label" for="sbKey">Supabase Anon / Publishable Key</label>
+          <input class="input mono" id="sbKey" placeholder="eyJ... or sb_publishable_..." value="${esc(cfg.anonKey)}">
+        </div>
+      </div>
+
+      ${!cfg.signedIn ? `
+        <div class="card card-tight" style="background:var(--surface-2);">
+          <div class="label" style="margin-bottom:8px;">Account (Email + Password)</div>
+          <div class="form-grid">
+            <div>
+              <label class="label" for="sbEmail">Email</label>
+              <input class="input" type="email" id="sbEmail" placeholder="you@example.com">
+            </div>
+            <div>
+              <label class="label" for="sbPass">Password</label>
+              <input class="input" type="password" id="sbPass" placeholder="Min 6 characters">
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button class="btn btn-primary btn-sm" id="sbSignInBtn">Sign In &amp; Sync</button>
+            <button class="btn btn-sm" id="sbSignUpBtn">Create Account</button>
+            <button class="btn btn-sm" id="sbSaveCredsBtn">Save Keys Only</button>
+          </div>
+        </div>
+      ` : `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="sbSyncNowBtn">Sync Now (Smart)</button>
+          <button class="btn btn-sm" id="sbPushBtn">Push Local → Cloud</button>
+          <button class="btn btn-sm" id="sbPullBtn">Pull Cloud → Local</button>
+          <button class="btn btn-danger btn-sm" id="sbSignOutBtn" style="margin-left:auto;">Sign Out</button>
+        </div>
+      `}
+
+      <div class="callout" style="font-size:11.5px;">
+        <strong>One-time setup (2 min):</strong>
+        <ol style="margin:5px 0 0 18px;padding:0;">
+          <li>Create a free project at <span class="mono">supabase.com</span>.</li>
+          <li>Open <strong>SQL Editor</strong> → run <a href="./supabase_setup.sql" target="_blank" rel="noopener">supabase_setup.sql</a> (creates private RLS table <code>py1_state</code>).</li>
+          <li>Copy <strong>Project URL</strong> &amp; <strong>anon/publishable key</strong> from Project Settings → API, paste above, and click <strong>Create Account</strong> (or Sign In).</li>
+        </ol>
+      </div>
+    `;
+    openModal("Supabase Cloud Sync", body, `<button class="btn" id="sbCloseBtn">Close</button>`);
+    document.getElementById("sbCloseBtn").onclick = closeModal;
+
+    const readCreds = () => {
+      Sync.setCredentials(
+        document.getElementById("sbUrl").value,
+        document.getElementById("sbKey").value
+      );
+    };
+
+    const saveBtn = document.getElementById("sbSaveCredsBtn");
+    if (saveBtn) saveBtn.onclick = () => { readCreds(); updateSyncBadge(); toast("Supabase keys saved"); };
+
+    const inBtn = document.getElementById("sbSignInBtn");
+    if (inBtn) inBtn.onclick = async () => {
+      try {
+        readCreds();
+        const email = document.getElementById("sbEmail").value;
+        const pass = document.getElementById("sbPass").value;
+        await Sync.signIn(email, pass);
+        const res = await Sync.smartSync(Store);
+        toast(res === "pulled" ? "Signed in & pulled cloud data" : res === "pushed" ? "Signed in & pushed local data" : "Signed in & up to date");
+        updateSyncBadge();
+        closeModal();
+        render();
+      } catch (e) { toast(e.message); }
+    };
+
+    const upBtn = document.getElementById("sbSignUpBtn");
+    if (upBtn) upBtn.onclick = async () => {
+      try {
+        readCreds();
+        const email = document.getElementById("sbEmail").value;
+        const pass = document.getElementById("sbPass").value;
+        const r = await Sync.signUp(email, pass);
+        if (r.needsConfirm) {
+          toast("Check your email to confirm account, then Sign In");
+        } else {
+          await Sync.smartSync(Store);
+          toast("Account created & synced!");
+          closeModal();
+          render();
+        }
+        updateSyncBadge();
+      } catch (e) { toast(e.message); }
+    };
+
+    const syncNow = document.getElementById("sbSyncNowBtn");
+    if (syncNow) syncNow.onclick = async () => {
+      try {
+        readCreds();
+        const res = await Sync.smartSync(Store);
+        toast(res === "pulled" ? "Pulled newer cloud data" : res === "pushed" ? "Pushed local data to cloud" : "Already in sync");
+        render();
+        openSyncModal();
+      } catch (e) { toast(e.message); }
+    };
+
+    const pushBtn = document.getElementById("sbPushBtn");
+    if (pushBtn) pushBtn.onclick = async () => {
+      try {
+        readCreds();
+        await Sync.push(Store);
+        toast("Pushed local → cloud");
+        openSyncModal();
+      } catch (e) { toast(e.message); }
+    };
+
+    const pullBtn = document.getElementById("sbPullBtn");
+    if (pullBtn) pullBtn.onclick = async () => {
+      try {
+        readCreds();
+        const row = await Sync.pull(Store);
+        toast(row ? "Pulled cloud → local" : "Cloud has no saved data yet");
+        render();
+        openSyncModal();
+      } catch (e) { toast(e.message); }
+    };
+
+    const outBtn = document.getElementById("sbSignOutBtn");
+    if (outBtn) outBtn.onclick = () => {
+      Sync.signOut();
+      updateSyncBadge();
+      toast("Signed out (local data kept)");
+      openSyncModal();
+    };
+  }
+
   function openSettingsModal() {
     const st = Store.get();
     const body = `
@@ -375,6 +542,7 @@
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="btnOpenSyncFromSet">Cloud Sync (Supabase)</button>
         <button class="btn" id="btnExportJson">Export Backup JSON</button>
         <label class="btn" style="cursor:pointer;">
           Import Backup JSON
@@ -387,6 +555,7 @@
       <button class="btn" id="setCancelBtn">Close</button>
       <button class="btn btn-primary" id="setSaveBtn">Save Settings</button>
     `);
+    document.getElementById("btnOpenSyncFromSet").onclick = openSyncModal;
     document.getElementById("setCancelBtn").onclick = closeModal;
     document.getElementById("setSaveBtn").onclick = () => {
       Store.updateProfile({
@@ -1398,8 +1567,11 @@
     };
 
     document.getElementById("brandHome").onclick = () => setTab("dashboard");
+    document.getElementById("btnSyncBadge").onclick = openSyncModal;
     document.getElementById("btnQuickMarks").onclick = () => openMarksModal();
     document.getElementById("btnSettings").onclick = openSettingsModal;
+    Sync.onStatus(updateSyncBadge);
+    updateSyncBadge();
     document.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.onclick = () => setTab(btn.getAttribute("data-tab"));
     });
@@ -1413,6 +1585,17 @@
       ]);
       ui.data = { competencies, schedule, pyqs, examPattern };
       render();
+      // Silently smart-sync on startup if signed in to Supabase
+      if (Sync.getConfig().signedIn) {
+        Sync.smartSync(Store)
+          .then((res) => {
+            if (res === "pulled") {
+              render();
+              toast("Synced latest data from cloud");
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       document.getElementById("appRoot").innerHTML = `
         <div class="callout callout-danger">

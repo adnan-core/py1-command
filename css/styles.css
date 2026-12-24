@@ -819,6 +819,7 @@ table.bbs tbody tr:hover { background: var(--surface-2); }
 }
 
 @media (max-width: 720px) {
+  .hidden-xs { display: none !important; }
   .nav-tabs { display: none; }
   .bottom-nav { display: block; }
   .container { padding: 12px 10px 80px; }

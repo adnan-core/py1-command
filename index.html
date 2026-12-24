@@ -29,6 +29,7 @@
 
       <div class="topbar-actions">
         <span class="badge badge-accent hidden-xs" id="topBatchBadge">B1</span>
+        <button class="btn btn-sm" id="btnSyncBadge" title="Cloud Sync Status"><span class="dot dot-warn" id="syncDot"></span><span id="syncText">LOCAL</span></button>
         <button class="btn btn-sm" id="btnQuickMarks" title="Log Exam or Test Marks">+ Marks</button>
         <button class="btn btn-sm" id="btnSettings" title="Settings & Backup">Data</button>
         <button class="btn btn-sm" id="btnTheme" title="Toggle Dark/Light Theme">Dark</button>
@@ -56,6 +57,7 @@
   <div id="toastHost"></div>
 
   <script src="./js/store.js"></script>
+  <script src="./js/sync.js"></script>
   <script src="./js/engine.js"></script>
   <script src="./js/app.js"></script>
 </body>
