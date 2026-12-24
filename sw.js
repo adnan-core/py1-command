@@ -2,16 +2,16 @@
  * Strictly caches static app assets only.
  * Never caches Supabase API/Auth requests and never touches localStorage user data.
  */
-const CACHE_NAME = "py1-command-v8";
+const CACHE_NAME = "py1-command-v9";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
-  "./manifest.webmanifest?v=20261224-8",
-  "./css/styles.css?v=20261224-8",
-  "./js/store.js?v=20261224-8",
-  "./js/sync.js?v=20261224-8",
-  "./js/engine.js?v=20261224-8",
-  "./js/app.js?v=20261224-8",
+  "./manifest.webmanifest?v=20261224-9",
+  "./css/styles.css?v=20261224-9",
+  "./js/store.js?v=20261224-9",
+  "./js/sync.js?v=20261224-9",
+  "./js/engine.js?v=20261224-9",
+  "./js/app.js?v=20261224-9",
   "./data/competencies.json",
   "./data/schedule.json",
   "./data/pyqs.json",

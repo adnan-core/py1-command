@@ -455,30 +455,118 @@
     return { map, taughtCodes, upcomingCodes };
   }
 
-  /** Match PYQ topics loosely against a competency description/topicTitle via keywords. */
+  /** Verified CBME 2024 topic-major -> KMC PYQ chapter mapping so untaught regions never leak in. */
+  const CBME_TO_PYQ_CHAPTERS = {
+    AN: {
+      "Upper Limb": [9, 10, 11, 12, 13],
+      "Lower Limb": [14, 15, 16, 17, 18, 19, 20],
+      "Thorax": [21, 22, 23, 24, 25],
+      "Head & Neck": [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43],
+      "Special Senses": [40, 41],
+      "Abdomen": [44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55],
+      "Pelvis & Perineum": [56, 57],
+      "Neuroanatomy": [58, 59, 60, 61, 62, 63, 64],
+      "Histology / Microanatomy": [65, 66, 67, 68, 69, 70, 71, 72],
+      "Embryology": [76, 77, 78, 79, 80, 81],
+    },
+    PY: {
+      "General Physiology": [1],
+      "Hematology": [2],
+      "Nerve-Muscle": [3],
+      "GIT": [4],
+      "CVS": [5],
+      "Respiratory": [6],
+      "Renal": [7],
+      "Endocrine": [8],
+      "Reproduction": [9],
+      "CNS": [10],
+    },
+    BC: {
+      "Enzymology": [2],
+      "Carbohydrate Metabolism": [3],
+      "Lipid Metabolism": [4],
+      "Protein & Amino Acid Metabolism": [5],
+      "Bioenergetics / ETC / Oxidative Phosphorylation": [6],
+      "Heme Metabolism & Jaundice": [7],
+      "Vitamins & Minerals": [8, 9],
+      "Molecular Biology": [10],
+      "Acid-Base Balance": [11],
+      "Clinical Biochemistry / Special Topics": [12, 13, 14],
+    },
+  };
+
+  function chapterForCompetency(comp) {
+    const map = CBME_TO_PYQ_CHAPTERS[comp?.subject];
+    if (!map) return null;
+    const major = Number(comp.topicNum);
+    for (const [chName, majors] of Object.entries(map)) {
+      if (majors.includes(major)) return chName;
+    }
+    return null;
+  }
+
+  /** Determine which PYQ chapters have actually been taught in class (>=2 taught codes in a region, or >=1 for small PY/BC topics). */
+  function getTaughtPyqChapterSet(subj, schedIdx) {
+    const map = CBME_TO_PYQ_CHAPTERS[subj];
+    if (!map) return new Set();
+    const majorCounts = {};
+    Object.entries(schedIdx?.map || {}).forEach(([code, info]) => {
+      if (!code.startsWith(subj)) return;
+      if (info.status !== "taught" && info.status !== "today") return;
+      const m = code.match(/^[A-Z]+(\d+)\./);
+      if (!m) return;
+      const maj = Number(m[1]);
+      majorCounts[maj] = (majorCounts[maj] || 0) + 1;
+    });
+    // Require >= 2 taught codes for large AN regions (prevents single Diaphragm cross-ref AN47.13 from unlocking all Abdomen!)
+    const taught = new Set();
+    Object.entries(map).forEach(([chName, majors]) => {
+      const totalHits = majors.reduce((a, m) => a + (majorCounts[m] || 0), 0);
+      const distinctMajors = majors.filter((m) => (majorCounts[m] || 0) > 0).length;
+      if (subj === "AN") {
+        // Need >= 5 taught codes in that AN region (prevents 1 Diaphragm cross-ref AN47.13/14, 52.5 from unlocking all Abdomen!)
+        if (totalHits >= 5) taught.add(chName);
+      } else {
+        if (totalHits >= 1) taught.add(chName);
+      }
+    });
+    return taught;
+  }
+
+  /** Match PYQ topics strictly within the competency's own chapter region first (never leaks Lower Limb into Skin Histology!). */
   function findRelatedPyqs(comp, pyqsBySubj) {
     const data = pyqsBySubj[comp.subject];
     if (!data) return [];
+    const ownChap = chapterForCompetency(comp);
     const stop = new Set(["describe", "discuss", "explain", "enumerate", "identify", "demonstrate", "define", "classify", "list", "state", "various", "structure", "function", "functions", "clinical", "applied", "anatomical", "physiological", "biochemical", "with", "their", "from", "into", "between", "about", "under", "basis", "note", "notes", "role", "types", "parts", "human", "body", "normal", "mechanism", "process"]);
     const raw = `${comp.topicTitle} ${comp.description}`.toLowerCase();
     const tokens = Array.from(new Set(raw.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !stop.has(w))));
     if (!tokens.length) return [];
 
-    const scored = [];
-    data.chapters.forEach((ch) => {
-      ch.topics.forEach((t) => {
-        const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
-        let hits = 0;
-        tokens.forEach((tok) => {
-          if (hay.includes(tok)) hits += tok.length >= 7 ? 2 : 1;
+    const scoreChapters = (chapters) => {
+      const out = [];
+      chapters.forEach((ch) => {
+        ch.topics.forEach((t) => {
+          const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
+          let hits = 0;
+          tokens.forEach((tok) => {
+            if (hay.includes(tok)) hits += tok.length >= 7 ? 2 : 1;
+          });
+          if (hits >= 2 || (ownChap && ch.chapter === ownChap && hits >= 1)) {
+            out.push({ chapter: ch.chapter, topic: t, hits, key: makePyqKey(comp.subject, ch.chapter, t.topic) });
+          }
         });
-        if (hits >= 2) {
-          scored.push({ chapter: ch.chapter, topic: t, hits, key: makePyqKey(comp.subject, ch.chapter, t.topic) });
-        }
       });
-    });
-    scored.sort((a, b) => (b.hits !== a.hits ? b.hits - a.hits : b.topic.count - a.topic.count));
-    return scored.slice(0, 6);
+      out.sort((a, b) => (b.hits !== a.hits ? b.hits - a.hits : b.topic.count - a.topic.count));
+      return out.slice(0, 6);
+    };
+
+    if (ownChap) {
+      const scoped = data.chapters.filter((ch) => ch.chapter === ownChap);
+      const res = scoreChapters(scoped);
+      if (res.length) return res;
+    }
+    return scoreChapters(data.chapters);
   }
 
   /** Compute weighted average marks for a filtered list of mark entries. */
@@ -568,9 +656,12 @@
       .filter((x) => x.level < 2 && !backlogPool.some((b) => b.code === x.comp.code))
       .map((x) => x.comp);
 
+    const taughtOnly = state.profile.taughtScopeOnly !== false;
     const hotPool = [];
     SUBJECTS.forEach((subj) => {
+      const taughtChaps = taughtOnly ? getTaughtPyqChapterSet(subj, schedIdx) : null;
       (data.pyqs[subj]?.chapters || []).forEach((ch) => {
+        if (taughtChaps && taughtChaps.size > 0 && !taughtChaps.has(ch.chapter)) return;
         ch.topics.forEach((t) => {
           if (t.tier !== "HOT") return;
           const key = makePyqKey(subj, ch.chapter, t.topic);
@@ -769,6 +860,8 @@
         });
       }
       // Fill with matched-competency topic titles if still empty or no explicit chapters chosen
+      const taughtOnlyEx = state.profile.taughtScopeOnly !== false;
+      const taughtChapsEx = taughtOnlyEx ? getTaughtPyqChapterSet(subj, schedIdx) : null;
       if (chosenChaps.size === 0 && matchedComps.length > 0 && mustReadPyqs.length < 4) {
         const kwSet = new Set();
         const stop = new Set(["general", "anatomy", "physiology", "biochemistry", "upper", "lower", "human", "system", "tract", "basic", "introduction", "applied", "clinical", "features", "concepts", "principles", "topic"]);
@@ -779,6 +872,7 @@
         });
         const kws = Array.from(kwSet);
         pyqData.chapters.forEach((ch) => {
+          if (taughtChapsEx && taughtChapsEx.size > 0 && !taughtChapsEx.has(ch.chapter)) return;
           ch.topics.forEach((t) => {
             const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
             let hits = 0;
@@ -1042,6 +1136,7 @@
     let aheadSource = "schedule";
     upcomingSessions.forEach((u) => (u.codes || []).forEach((c) => aheadCodeSet.add(c)));
 
+    const taughtOnly = state.profile.taughtScopeOnly !== false;
     const aheadItems = [];
     if (aheadCodeSet.size > 0) {
       aheadCodeSet.forEach((code) => {
@@ -1053,21 +1148,29 @@
       });
       aheadItems.sort((a, b) => a.delta - b.delta || (b.comp.core ? 1 : 0) - (a.comp.core ? 1 : 0));
     } else {
-      // Vacation / end-of-PDF projection: next sequential competencies after the latest taught item per subject
+      // Vacation projection: stay STRICTLY inside active taught topic majors (never jump into untaught Lower Limb/Sole/Abdomen!)
       aheadSource = "projected";
       SUBJECTS.forEach((subj) => {
         const sComps = comps.filter((c) => c.subject === subj);
-        let maxTaughtIdx = -1;
-        sComps.forEach((c, i) => {
+        const activeMajors = new Set();
+        sComps.forEach((c) => {
           const si = schedIdx.map[c.code];
-          if (si && (si.status === "taught" || si.status === "today") && i > maxTaughtIdx) {
-            maxTaughtIdx = i;
-          }
+          if (si && (si.status === "taught" || si.status === "today")) activeMajors.add(c.topicNum);
         });
-        const quota = subj === "AN" ? 5 : subj === "PY" ? 4 : 3; // ~1 week of lectures
-        const after = sComps.slice(maxTaughtIdx + 1);
-        const picks = after.filter((c) => ((state.mastery[c.code]?.level) || 0) < 2).slice(0, quota);
-        const finalPicks = picks.length ? picks : after.slice(0, quota);
+        const quota = subj === "AN" ? 5 : subj === "PY" ? 4 : 3;
+        // Pick remaining un-mastered (L0-L1) competencies inside already-started majors first (Core prioritized)
+        const inActive = sComps.filter((c) => activeMajors.has(c.topicNum) && ((state.mastery[c.code]?.level) || 0) < 2);
+        inActive.sort((a, b) => (a.core === b.core ? b.topicNum - a.topicNum : a.core ? -1 : 1));
+        const finalPicks = inActive.length ? inActive.slice(0, quota) : [];
+        // Only step to next sequential code if all started majors are done AND user turned off taughtScopeOnly
+        if (!finalPicks.length && !taughtOnly) {
+          let maxIdx = -1;
+          sComps.forEach((c, i) => {
+            const si = schedIdx.map[c.code];
+            if (si && (si.status === "taught" || si.status === "today") && i > maxIdx) maxIdx = i;
+          });
+          sComps.slice(maxIdx + 1, maxIdx + 1 + quota).forEach((c) => finalPicks.push(c));
+        }
         finalPicks.forEach((comp) => {
           aheadItems.push({ comp, level: (state.mastery[comp.code]?.level) || 0, date: "", delta: 7, source: "projected" });
         });
@@ -1262,11 +1365,15 @@
       });
     });
 
-    // 3d. High-yield HOT PYQ blind spots (prioritize subjects with weaker readiness!)
+    // 3d. High-yield HOT PYQ blind spots (strictly scoped to chapters actually taught in class!)
     const hotCandidates = [];
+    const taughtChaptersBySubj = {};
     SUBJECTS.forEach((subj) => {
+      const taughtChaps = taughtOnly ? getTaughtPyqChapterSet(subj, schedIdx) : null;
+      taughtChaptersBySubj[subj] = taughtChaps ? Array.from(taughtChaps) : null;
       const subjWeakBoost = Math.max(0, 75 - subjectStats[subj].readiness) * 0.25;
       (pyqs[subj]?.chapters || []).forEach((ch) => {
+        if (taughtChaps && taughtChaps.size > 0 && !taughtChaps.has(ch.chapter)) return;
         ch.topics.forEach((t) => {
           if (t.tier !== "HOT") return;
           const key = makePyqKey(subj, ch.chapter, t.topic);
@@ -1490,6 +1597,8 @@
       isVacation,
       vmPref,
       calendarStatus,
+      taughtOnly,
+      taughtChaptersBySubj,
       aheadRadar,
       sprintPlan,
       heatmap,
@@ -1536,6 +1645,8 @@
     makePyqKey,
     makeSessionKey,
     findRelatedPyqs,
+    getTaughtPyqChapterSet,
+    chapterForCompetency,
     analyzeExam,
     evaluate,
   };

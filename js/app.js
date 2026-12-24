@@ -675,6 +675,12 @@
           <label class="label" for="setDailyCap">Daily To-Do Limit (tasks/day)</label>
           <input class="input mono" type="number" min="4" max="25" id="setDailyCap" value="${esc(st.profile.dailyCap ?? 10)}">
         </div>
+        <div style="grid-column:1 / -1;">
+          <label class="check-row" style="font-size:12px;font-weight:600;">
+            <input type="checkbox" id="setTaughtScope" ${st.profile.taughtScopeOnly !== false ? "checked" : ""}>
+            Class-Covered Scope Only (hide untaught chapters like Lower Limb / Abdomen / Renal from PYQ &amp; Sprint suggestions)
+          </label>
+        </div>
       </div>
 
       <div>
@@ -761,6 +767,7 @@
         vacationMode: document.getElementById("setVacMode").value || "auto",
         aheadDays: Math.max(1, Math.min(21, Number(document.getElementById("setAheadDays").value) || 7)),
         dailyCap: Math.max(4, Math.min(25, Number(document.getElementById("setDailyCap").value) || 10)),
+        taughtScopeOnly: !!document.getElementById("setTaughtScope").checked,
       });
       document.querySelectorAll("[data-att]").forEach((inp) => {
         const [s, field] = inp.getAttribute("data-att").split(":");
@@ -1103,7 +1110,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v8</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v9</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1230,6 +1237,7 @@
               <h2 class="card-title"><span class="dot ${ev.nextExam && ev.nextExam.daysLeft <= 3 ? "dot-danger" : ev.isVacation ? "dot-warn" : "dot-ok"} dot-pulse"></span> Today's Study Desk (${esc(fmtDateShort(ev.refDate))})</h2>
               <div class="row-meta" style="margin-top:4px;">
                 <span class="badge ${ev.isVacation ? "badge-warn" : "badge-accent"}">${ev.isVacation ? "Vacation" : "Class Pace"}</span>
+                ${ev.taughtOnly ? `<span class="badge badge-ok" title="Recommendations restricted to chapters taught in class">Class Scope</span>` : ""}
                 <span class="badge badge-ok">${ev.todoSummary.doneCount}/${ev.todoSummary.total} done</span>
                 ${ev.todoSummary.streakDays > 0 ? `<span class="badge">${ev.todoSummary.streakDays}d streak</span>` : ""}
                 <span class="muted" style="font-size:11px;">${esc(paceLine)}</span>
