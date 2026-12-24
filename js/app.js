@@ -1,0 +1,1427 @@
+/* PY1 Command — Main Application Controller (Standalone Static SPA)
+ * Zero external runtime dependencies. Strictly rectangular BBS UI.
+ */
+(function () {
+  const Store = window.PY1Store;
+  const Engine = window.PY1Engine;
+
+  const ui = {
+    tab: "dashboard",
+    data: null,
+    // Schedule filters
+    schedMonth: "ALL",
+    schedSubj: "ALL",
+    schedType: "ALL",
+    schedQuery: "",
+    schedWindow: "UPCOMING", // UPCOMING | ALL | PAST
+    schedExpandRaw: {},
+    // CBME filters
+    compSubj: "AN",
+    compTopic: "ALL",
+    compCore: "ALL",
+    compSched: "ALL",
+    compStatus: "ALL",
+    compQuery: "",
+    compLimit: 60,
+    // Exam & PYQs filters
+    examSub: "PYQS", // PYQS | BLUEPRINT
+    pyqSubj: "PY",
+    pyqChap: "ALL",
+    pyqTier: "ALL",
+    pyqStatus: "ALL",
+    pyqQuery: "",
+    pyqOpen: {},
+    pyqLimit: 50,
+    // Marks filter
+    marksSubj: "ALL",
+  };
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function toast(msg) {
+    const host = document.getElementById("toastHost");
+    if (!host) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.textContent = msg;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 2200);
+  }
+
+  function fmtDateShort(iso) {
+    if (!iso) return "";
+    const d = new Date(iso + "T00:00:00");
+    return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+  }
+
+  function subjBadge(s) {
+    if (s === "AN") return `<span class="badge badge-an">AN</span>`;
+    if (s === "PY") return `<span class="badge badge-py">PY</span>`;
+    if (s === "BC") return `<span class="badge badge-bc">BC</span>`;
+    return `<span class="badge">${esc(s)}</span>`;
+  }
+
+  function barClsForPct(pct) {
+    if (pct >= 70) return "ok";
+    if (pct >= 50) return "";
+    if (pct >= 40) return "warn";
+    return "danger";
+  }
+
+  function setTab(tab) {
+    ui.tab = tab;
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === tab);
+    });
+    render();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function openModal(title, bodyHtml, footHtml) {
+    const host = document.getElementById("modalHost");
+    host.innerHTML = `
+      <div class="backdrop" id="modalBackdrop">
+        <div class="modal" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <h3 class="modal-title">${esc(title)}</h3>
+            <button class="btn btn-xs" id="modalCloseBtn" aria-label="Close">X</button>
+          </div>
+          <div class="modal-body">${bodyHtml}</div>
+          ${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ""}
+        </div>
+      </div>
+    `;
+    document.getElementById("modalCloseBtn").onclick = closeModal;
+    document.getElementById("modalBackdrop").onclick = (e) => {
+      if (e.target.id === "modalBackdrop") closeModal();
+    };
+  }
+
+  function closeModal() {
+    document.getElementById("modalHost").innerHTML = "";
+  }
+
+  /* -----------------------------------------------------------------------
+   * MODALS: Competency Drawer, Marks Logger, Settings/Backup, Study Timer
+   * ----------------------------------------------------------------------- */
+  function openCompModal(code) {
+    const comp = ui.data.competencies.competencies.find((c) => c.code === code);
+    if (!comp) return;
+    const st = Store.get();
+    const m = st.mastery[code] || { level: 0, revisedAt: "", note: "" };
+    const evalRes = Engine.evaluate(ui.data, st);
+    const si = evalRes.schedIdx.map[code];
+    const relPyqs = Engine.findRelatedPyqs(comp, ui.data.pyqs);
+
+    const body = `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${subjBadge(comp.subject)}
+        <span class="badge badge-accent">${esc(comp.code)}</span>
+        <span class="badge">${comp.core ? "CORE" : "NON-CORE"}</span>
+        ${comp.domain ? `<span class="badge">DOM: ${esc(comp.domain)}</span>` : ""}
+        ${comp.level ? `<span class="badge">LVL: ${esc(comp.level)}</span>` : ""}
+        ${comp.certify ? `<span class="badge badge-warn">CERT: ${esc(comp.certify)}</span>` : ""}
+      </div>
+      <div>
+        <div class="label">Topic ${comp.topicNum} · ${esc(comp.topicTitle)}</div>
+        <div style="font-size:13.5px;font-weight:500;">${esc(comp.description)}</div>
+      </div>
+      <div class="form-grid">
+        <div class="card card-tight">
+          <div class="label">Teaching Method</div>
+          <div style="font-size:12px;">${esc(comp.tlm || "—")}</div>
+        </div>
+        <div class="card card-tight">
+          <div class="label">Assessment Method</div>
+          <div style="font-size:12px;">${esc(comp.assessment || "—")}</div>
+        </div>
+      </div>
+      <div>
+        <div class="label">Your Mastery Level ${m.revisedAt ? `· Last updated ${esc(m.revisedAt)}` : ""}</div>
+        <div class="mastery-strip" id="modalMasteryStrip">
+          ${Engine.MASTERY_LABELS.map((lbl, i) => `
+            <button class="m-btn lvl-${i} ${m.level === i ? "active" : ""}" data-mlvl="${i}">${i} ${lbl}</button>
+          `).join("")}
+        </div>
+      </div>
+      <div>
+        <label class="label" for="compNoteInput">Personal Note / Mistakes / Page Ref</label>
+        <textarea class="textarea" id="compNoteInput" placeholder="e.g., BDC Vol 1 p.84 — keep forgetting branches of medial cord...">${esc(m.note || "")}</textarea>
+      </div>
+      <div>
+        <div class="label">MTMC Schedule Appearance (Batch ${esc(st.profile.batch)})</div>
+        ${si ? `
+          <div class="list-stack">
+            ${si.sessions.slice(0, 5).map((s) => `
+              <div class="row-item" style="padding:7px 9px;">
+                <div class="row-main">
+                  <div style="font-size:12px;font-weight:600;">${esc(s.text)}</div>
+                  <div class="row-meta"><span class="badge">${esc(s.date)}</span><span class="badge">${esc(s.time)}</span><span class="badge">${esc(s.type)}</span></div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="muted" style="font-size:12px;">Not in Oct–Dec 2026 timetable yet (future block or uncoded cell).</div>`}
+      </div>
+      <div>
+        <div class="label">Auto-Linked KMC/MAHE Past Year Questions</div>
+        ${relPyqs.length ? `
+          <div class="list-stack">
+            ${relPyqs.map((rp) => `
+              <div class="row-item" style="padding:7px 9px;">
+                <div class="row-main">
+                  <div style="font-size:12px;font-weight:600;">${esc(rp.topic.topic)} <span class="muted">(${esc(rp.chapter)})</span></div>
+                  <div class="row-meta">
+                    <span class="badge ${rp.topic.tier === "HOT" ? "badge-hot" : rp.topic.tier === "WARM" ? "badge-warm" : "badge-cold"}">${rp.topic.tier} ${rp.topic.count}×</span>
+                    <span class="badge">${esc(rp.topic.type)}</span>
+                  </div>
+                  ${rp.topic.questions[0] ? `<div class="text-2" style="font-size:11.5px;margin-top:4px;">${esc(rp.topic.questions[0].text)}</div>` : ""}
+                </div>
+                <button class="btn btn-xs" data-jump-pyq="${esc(rp.topic.topic)}" data-jump-subj="${comp.subject}">Open</button>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="muted" style="font-size:12px;">No close keyword match found in KMC PYQ topics — search manually in Exam &amp; PYQs.</div>`}
+      </div>
+    `;
+
+    openModal(`${code} · Competency Detail`, body, `
+      <button class="btn" id="compSaveCloseBtn">Save Note &amp; Close</button>
+    `);
+
+    let curLvl = m.level;
+    document.querySelectorAll("#modalMasteryStrip .m-btn").forEach((btn) => {
+      btn.onclick = () => {
+        curLvl = Number(btn.getAttribute("data-mlvl"));
+        document.querySelectorAll("#modalMasteryStrip .m-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        Store.setMastery(code, curLvl, document.getElementById("compNoteInput").value);
+        toast(`${code} → ${Engine.MASTERY_LABELS[curLvl]}`);
+      };
+    });
+    document.querySelectorAll("[data-jump-pyq]").forEach((btn) => {
+      btn.onclick = () => {
+        ui.tab = "exam";
+        ui.examSub = "PYQS";
+        ui.pyqSubj = btn.getAttribute("data-jump-subj");
+        ui.pyqQuery = btn.getAttribute("data-jump-pyq");
+        ui.pyqChap = "ALL";
+        ui.pyqTier = "ALL";
+        closeModal();
+        setTab("exam");
+      };
+    });
+    document.getElementById("compSaveCloseBtn").onclick = () => {
+      Store.setMastery(code, curLvl, document.getElementById("compNoteInput").value);
+      toast(`Saved ${code}`);
+      closeModal();
+      render();
+    };
+  }
+
+  function openMarksModal(existing) {
+    const m = existing || {
+      date: Store.getRefDate(),
+      subject: "PY",
+      type: "FA",
+      title: "",
+      obtained: "",
+      max: 25,
+      topicTags: [],
+      notes: "",
+    };
+    const types = Object.keys(Engine.ASSESS_WEIGHTS);
+    const body = `
+      <div class="form-grid">
+        <div>
+          <label class="label" for="mkSubj">Subject</label>
+          <select class="select" id="mkSubj">
+            <option value="AN" ${m.subject === "AN" ? "selected" : ""}>Anatomy (AN)</option>
+            <option value="PY" ${m.subject === "PY" ? "selected" : ""}>Physiology (PY)</option>
+            <option value="BC" ${m.subject === "BC" ? "selected" : ""}>Biochemistry (BC)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="mkType">Assessment Type</label>
+          <select class="select" id="mkType">
+            ${types.map((t) => `<option value="${esc(t)}" ${m.type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label class="label" for="mkDate">Date</label>
+          <input class="input mono" type="date" id="mkDate" value="${esc(m.date)}">
+        </div>
+        <div>
+          <label class="label" for="mkTitle">Test / Exam Name</label>
+          <input class="input" id="mkTitle" placeholder="e.g., FA-1 Theory (Enzymology)" value="${esc(m.title)}">
+        </div>
+        <div>
+          <label class="label" for="mkObt">Marks Obtained</label>
+          <input class="input mono" type="number" step="0.5" min="0" id="mkObt" value="${esc(m.obtained)}">
+        </div>
+        <div>
+          <label class="label" for="mkMax">Max Marks</label>
+          <input class="input mono" type="number" step="0.5" min="1" id="mkMax" value="${esc(m.max)}">
+        </div>
+      </div>
+      <div>
+        <label class="label" for="mkTags">Topic / Chapter Tags (comma separated)</label>
+        <input class="input" id="mkTags" placeholder="e.g., Enzymology, BC2.3, Upper Limb" value="${esc((m.topicTags || []).join(", "))}">
+        <div class="muted" style="font-size:11px;margin-top:3px;">If your score is below 70%, these exact tags appear in your Weak-Area Action Queue.</div>
+      </div>
+      <div>
+        <label class="label" for="mkNotes">Where you lost marks / mistake notes</label>
+        <textarea class="textarea" id="mkNotes" placeholder="e.g., Forgot competitive inhibition graph, missed assertion-reasoning Q2...">${esc(m.notes || "")}</textarea>
+      </div>
+    `;
+    openModal(existing ? "Edit Assessment Marks" : "Log Exam / Test Marks", body, `
+      ${existing ? `<button class="btn btn-danger" id="mkDeleteBtn" style="margin-right:auto;">Delete</button>` : ""}
+      <button class="btn" id="mkCancelBtn">Cancel</button>
+      <button class="btn btn-primary" id="mkSaveBtn">Save Marks</button>
+    `);
+    document.getElementById("mkCancelBtn").onclick = closeModal;
+    if (existing) {
+      document.getElementById("mkDeleteBtn").onclick = () => {
+        Store.deleteMark(existing.id);
+        toast("Deleted entry");
+        closeModal();
+        render();
+      };
+    }
+    document.getElementById("mkSaveBtn").onclick = () => {
+      const obt = parseFloat(document.getElementById("mkObt").value);
+      const max = parseFloat(document.getElementById("mkMax").value);
+      if (isNaN(obt) || isNaN(max) || max <= 0) {
+        toast("Enter valid marks");
+        return;
+      }
+      if (obt > max) {
+        toast("Obtained cannot exceed max marks");
+        return;
+      }
+      const tags = document.getElementById("mkTags").value.split(",").map((s) => s.trim()).filter(Boolean);
+      Store.upsertMark({
+        id: existing?.id,
+        date: document.getElementById("mkDate").value || Store.getRefDate(),
+        subject: document.getElementById("mkSubj").value,
+        type: document.getElementById("mkType").value,
+        title: document.getElementById("mkTitle").value.trim() || `${document.getElementById("mkSubj").value} ${document.getElementById("mkType").value}`,
+        obtained: obt,
+        max,
+        topicTags: tags,
+        notes: document.getElementById("mkNotes").value,
+      });
+      toast(`Saved ${obt}/${max} (${Math.round((obt / max) * 100)}%)`);
+      closeModal();
+      render();
+    };
+  }
+
+  function openSettingsModal() {
+    const st = Store.get();
+    const body = `
+      <div class="callout">
+        All your marks, mastery ratings, notes, and attendance stay <strong>100% private in this browser</strong> (localStorage). Export a JSON backup periodically so you can move between phone &amp; laptop.
+      </div>
+      <div class="form-grid">
+        <div>
+          <label class="label" for="setName">Name</label>
+          <input class="input" id="setName" value="${esc(st.profile.name)}">
+        </div>
+        <div>
+          <label class="label" for="setBatch">Timetable Batch</label>
+          <select class="select" id="setBatch">
+            ${["B1", "B2", "A1", "A2", "ALL"].map((b) => `<option value="${b}" ${st.profile.batch === b ? "selected" : ""}>Batch ${b}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label class="label" for="setTarget">Target Score (%)</label>
+          <input class="input mono" type="number" min="50" max="95" id="setTarget" value="${esc(st.profile.targetScore)}">
+        </div>
+        <div>
+          <label class="label" for="setRefDate">Schedule Reference Date <span class="muted">(blank = today)</span></label>
+          <input class="input mono" type="date" id="setRefDate" value="${esc(st.profile.refDate || "")}">
+        </div>
+      </div>
+
+      <div>
+        <div class="label">Attendance Tracker (NMC: ≥75% Theory, ≥80% Practical)</div>
+        <div class="table-wrap">
+          <table class="bbs">
+            <thead><tr><th>Subject</th><th>Th Attended</th><th>Th Total</th><th>Pr Attended</th><th>Pr Total</th></tr></thead>
+            <tbody>
+              ${Engine.SUBJECTS.map((s) => {
+                const a = st.attendance[s] || { thAtt: 0, thTot: 0, prAtt: 0, prTot: 0 };
+                return `
+                  <tr>
+                    <td>${subjBadge(s)}</td>
+                    <td><input class="input mono" style="padding:4px 6px;" type="number" min="0" data-att="${s}:thAtt" value="${a.thAtt}"></td>
+                    <td><input class="input mono" style="padding:4px 6px;" type="number" min="0" data-att="${s}:thTot" value="${a.thTot}"></td>
+                    <td><input class="input mono" style="padding:4px 6px;" type="number" min="0" data-att="${s}:prAtt" value="${a.prAtt}"></td>
+                    <td><input class="input mono" style="padding:4px 6px;" type="number" min="0" data-att="${s}:prTot" value="${a.prTot}"></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" id="btnExportJson">Export Backup JSON</button>
+        <label class="btn" style="cursor:pointer;">
+          Import Backup JSON
+          <input type="file" accept="application/json" id="inpImportJson" class="hidden">
+        </label>
+        <button class="btn btn-danger" id="btnResetAll" style="margin-left:auto;">Reset All Data</button>
+      </div>
+    `;
+    openModal("Settings, Attendance & Backup", body, `
+      <button class="btn" id="setCancelBtn">Close</button>
+      <button class="btn btn-primary" id="setSaveBtn">Save Settings</button>
+    `);
+    document.getElementById("setCancelBtn").onclick = closeModal;
+    document.getElementById("setSaveBtn").onclick = () => {
+      Store.updateProfile({
+        name: document.getElementById("setName").value.trim() || "Adnan",
+        batch: document.getElementById("setBatch").value,
+        targetScore: Math.max(50, Math.min(95, Number(document.getElementById("setTarget").value) || 70)),
+        refDate: document.getElementById("setRefDate").value || "",
+      });
+      document.querySelectorAll("[data-att]").forEach((inp) => {
+        const [s, field] = inp.getAttribute("data-att").split(":");
+        Store.setAttendance(s, { [field]: Math.max(0, Number(inp.value) || 0) });
+      });
+      document.getElementById("topBatchBadge").textContent = Store.get().profile.batch;
+      toast("Settings saved");
+      closeModal();
+      render();
+    };
+    document.getElementById("btnExportJson").onclick = () => {
+      const blob = new Blob([Store.exportJSON()], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `py1-command-backup-${Store.todayISO()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Backup downloaded");
+    };
+    document.getElementById("inpImportJson").onchange = (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          Store.importJSON(reader.result);
+          toast("Backup restored");
+          closeModal();
+          render();
+        } catch (err) {
+          toast("Invalid JSON file");
+        }
+      };
+      reader.readAsText(file);
+    };
+    document.getElementById("btnResetAll").onclick = () => {
+      if (confirm("Erase all local marks, mastery ratings, attendance, and notes?")) {
+        Store.resetAll();
+        toast("All local data reset");
+        closeModal();
+        render();
+      }
+    };
+  }
+
+  function openStudyLogModal() {
+    openModal("Log Study Session", `
+      <div class="form-grid">
+        <div>
+          <label class="label" for="slSubj">Subject</label>
+          <select class="select" id="slSubj">
+            <option value="AN">Anatomy (AN)</option>
+            <option value="PY">Physiology (PY)</option>
+            <option value="BC">Biochemistry (BC)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="slMins">Minutes</label>
+          <input class="input mono" type="number" min="5" max="600" step="5" id="slMins" value="45">
+        </div>
+      </div>
+      <div>
+        <label class="label" for="slNote">What did you cover?</label>
+        <input class="input" id="slNote" placeholder="e.g., Pre-read PY5.12 Regional Circulation + 2 SAQs">
+      </div>
+    `, `
+      <button class="btn" id="slCancel">Cancel</button>
+      <button class="btn btn-primary" id="slSave">Log Session</button>
+    `);
+    document.getElementById("slCancel").onclick = closeModal;
+    document.getElementById("slSave").onclick = () => {
+      Store.addStudyLog(
+        document.getElementById("slMins").value,
+        document.getElementById("slSubj").value,
+        document.getElementById("slNote").value
+      );
+      toast("Study session logged");
+      closeModal();
+      render();
+    };
+  }
+
+  /* -----------------------------------------------------------------------
+   * VIEW 1: COMMAND DASHBOARD
+   * ----------------------------------------------------------------------- */
+  function renderDashboard(ev, st) {
+    const totalComps = ui.data.competencies.competencies.length;
+    const totalStudied = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].studiedPlus, 0);
+    const totalHot = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotTotal, 0);
+    const totalHotDone = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotDone, 0);
+
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">${esc(st.profile.name)}'s Phase I Command Center</h1>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref date <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span></p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" id="dashLogStudy">+ Study Log</button>
+          <button class="btn btn-primary btn-sm" id="dashLogMarks">+ Log Exam Marks</button>
+        </div>
+      </div>
+
+      <div class="hero-grid">
+        <div class="level-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="label" style="margin:0;">Readiness Score</span>
+            <span class="dot ${ev.overallScore >= 60 ? "dot-ok" : ev.overallScore >= 40 ? "dot-warn" : "dot-danger"} dot-pulse"></span>
+          </div>
+          <div style="display:flex;align-items:baseline;gap:8px;">
+            <span class="level-score">${ev.overallScore.toFixed(0)}</span>
+            <span class="mono muted" style="font-size:14px;">/ 100</span>
+          </div>
+          <div class="bar bar-lg"><div class="bar-fill ${barClsForPct(ev.overallScore)}" style="width:${ev.overallScore}%"></div></div>
+          <div><span class="badge ${ev.overallTier.cls}" style="font-size:11px;padding:3px 7px;">${esc(ev.overallTier.label)}</span></div>
+          <div class="text-2" style="font-size:12px;">${esc(ev.overallTier.verdict)}</div>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
+          <div class="kpi-mini">
+            <div class="kpi-cell">
+              <div class="kpi-val">${ev.overallMarks.pct !== null ? Math.round(ev.overallMarks.pct) + "%" : "—"}</div>
+              <div class="kpi-lbl">Weighted Marks (${ev.overallMarks.count})</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-val">${totalStudied}<span class="muted" style="font-size:12px;">/${totalComps}</span></div>
+              <div class="kpi-lbl">CBME Studied+</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-val">${totalHotDone}<span class="muted" style="font-size:12px;">/${totalHot}</span></div>
+              <div class="kpi-lbl">HOT PYQs Done</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-val" style="color:${ev.backlogCount > 10 ? "var(--danger)" : ev.backlogCount > 0 ? "var(--warn)" : "var(--ok)"}">${ev.backlogCount}</div>
+              <div class="kpi-lbl">Class Backlog</div>
+            </div>
+          </div>
+
+          <div class="grid grid-3" style="gap:10px;">
+            ${Engine.SUBJECTS.map((s) => {
+              const ss = ev.subjectStats[s];
+              return `
+                <div class="card card-tight" style="background:var(--surface-2);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <span class="subj-sq ${s.toLowerCase()}">${s}</span>
+                      <div>
+                        <div class="fw-700" style="font-size:12.5px;">${ss.name}</div>
+                        <div class="mono muted" style="font-size:10px;">${ss.marks.pct !== null ? `Marks ${Math.round(ss.marks.pct)}%` : "No marks yet"}</div>
+                      </div>
+                    </div>
+                    <span class="mono fw-700" style="font-size:16px;">${Math.round(ss.readiness)}</span>
+                  </div>
+                  <div class="bar"><div class="bar-fill ${s.toLowerCase()}" style="width:${ss.readiness}%"></div></div>
+                  <div class="mono muted" style="font-size:10px;margin-top:6px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;">
+                    <span>CBME ${ss.studiedPlus}/${ss.compTotal}</span>
+                    <span>HOT ${ss.hotDone}/${ss.hotTotal}</span>
+                    <span>Gap ${ss.backlogCount}</span>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+
+      ${ev.advice.length ? `
+        <div class="list-stack" style="margin-bottom:12px;">
+          ${ev.advice.map((a) => `<div class="callout ${a.cls}">${esc(a.text)}</div>`).join("")}
+        </div>
+      ` : ""}
+
+      <div class="grid grid-asym">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="dot dot-danger dot-pulse"></span> Top Action Queue (Ranked by Yield × Urgency × Weakness)</h2>
+            <span class="badge">${ev.queue.length} MOVES</span>
+          </div>
+          <div class="list-stack">
+            ${ev.queue.map((q) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(q.title)}</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">${esc(q.reason)}</div>
+                  <div class="row-meta">
+                    ${subjBadge(q.subject)}
+                    <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
+                  </div>
+                </div>
+                <button class="btn btn-sm" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+
+        <div class="list-stack" style="gap:12px;">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Ahead of Class Radar (Next 7 Days · ${esc(ev.batch)})</h2>
+              <button class="btn btn-xs" data-go-tab="schedule">Full Timetable</button>
+            </div>
+            ${ev.upcomingSessions.length ? `
+              <div class="list-stack">
+                ${ev.upcomingSessions.slice(0, 6).map((u) => `
+                  <div class="row-item" style="padding:7px 9px;">
+                    <div class="row-main">
+                      <div style="font-size:12px;font-weight:600;">${esc(u.text.slice(0, 90))}${u.text.length > 90 ? "…" : ""}</div>
+                      <div class="row-meta">
+                        ${subjBadge(u.subject)}
+                        <span class="badge">${u.delta === 0 ? "TODAY" : u.delta === 1 ? "TOMORROW" : fmtDateShort(u.date)}</span>
+                        <span class="badge">${esc(u.time)}</span>
+                        ${u.unprepped.slice(0, 3).map((c) => `<span class="chip-code" data-open-comp="${esc(c)}">${esc(c)}</span>`).join("")}
+                      </div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<div class="muted" style="font-size:12px;">No scheduled classes in the next 7 days from <span class="mono">${esc(ev.refDate)}</span> (vacation / holiday window or past Dec 2026 PDF). Change Reference Date in <strong>Data</strong> to simulate any week.</div>`}
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Recently Taught (Last 7 Days)</h2>
+              <span class="badge">7D LOG: ${ev.totalStudyMins7d}m</span>
+            </div>
+            ${ev.recentTaught.length ? `
+              <div class="list-stack">
+                ${ev.recentTaught.slice(0, 5).map((r) => `
+                  <div class="row-item" style="padding:7px 9px;">
+                    <div class="row-main">
+                      <div style="font-size:12px;">${esc(r.text.slice(0, 88))}${r.text.length > 88 ? "…" : ""}</div>
+                      <div class="row-meta">
+                        ${subjBadge(r.subject)}
+                        <span class="badge">${fmtDateShort(r.date)}</span>
+                        ${r.codes.slice(0, 3).map((c) => {
+                          const lv = st.mastery[c]?.level || 0;
+                          return `<span class="chip-code" data-open-comp="${esc(c)}" style="${lv >= 3 ? "border-color:var(--ok);color:var(--ok);" : lv === 0 ? "border-color:var(--warn);color:var(--warn);" : ""}">${esc(c)} [${lv}]</span>`;
+                        }).join("")}
+                      </div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<div class="muted" style="font-size:12px;">No classes in the prior 7 days from <span class="mono">${esc(ev.refDate)}</span>.</div>`}
+          </div>
+
+          ${ev.dueRevisions.length ? `
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Spaced Revision Due (10+ Days)</h2></div>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                ${ev.dueRevisions.map((r) => `<span class="chip-code" data-open-comp="${esc(r.code)}">${esc(r.code)} · ${r.age}d ago</span>`).join("")}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  /* -----------------------------------------------------------------------
+   * VIEW 2: SCHEDULE (Batch B1 Smart Filtered)
+   * ----------------------------------------------------------------------- */
+  function renderSchedule(ev, st) {
+    const batch = st.profile.batch || "B1";
+    const months = ["ALL", ...Array.from(new Set(ui.data.schedule.map((d) => d.month)))];
+    const q = ui.schedQuery.trim().toLowerCase();
+
+    const filteredDays = ui.data.schedule
+      .filter((day) => {
+        if (ui.schedMonth !== "ALL" && day.month !== ui.schedMonth) return false;
+        const delta = Engine.daysBetween(ev.refDate, day.date);
+        if (ui.schedWindow === "UPCOMING" && delta < 0) return false;
+        if (ui.schedWindow === "PAST" && delta >= 0) return false;
+        return true;
+      })
+      .map((day) => {
+        const sessions = day.sessions
+          .map((s, idx) => {
+            const bt = Engine.extractBatchText(s.raw, batch);
+            return { s, idx, bt, key: Engine.makeSessionKey(day.date, s.time, idx) };
+          })
+          .filter(({ s, bt }) => {
+            if (ui.schedSubj !== "ALL" && s.subject !== ui.schedSubj) return false;
+            if (ui.schedType !== "ALL" && s.type !== ui.schedType) return false;
+            if (batch !== "ALL" && bt.isMerged && !bt.filtered) return false;
+            if (q && !bt.text.toLowerCase().includes(q) && !s.raw.toLowerCase().includes(q)) return false;
+            return true;
+          });
+        return { ...day, sessions };
+      })
+      .filter((d) => d.sessions.length > 0);
+
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">MTMC Class Schedule (Oct – Dec 2026)</h1>
+          <p class="page-sub">Auto-filtered for <span class="badge badge-accent">Batch ${esc(batch)}</span> · Click any CBME code chip to study/rate it before class.</p>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn ${ui.schedWindow === "UPCOMING" ? "active" : ""}" data-sw="UPCOMING">Today &amp; Upcoming</button>
+          <button class="seg-btn ${ui.schedWindow === "PAST" ? "active" : ""}" data-sw="PAST">Past Classes</button>
+          <button class="seg-btn ${ui.schedWindow === "ALL" ? "active" : ""}" data-sw="ALL">All</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-wrap">
+          <input class="input" id="schedSearch" placeholder="Search topic, faculty, PY2.6, DOAP..." value="${esc(ui.schedQuery)}">
+        </div>
+        <select class="select" id="schedMonthSel">
+          ${months.map((m) => `<option value="${esc(m)}" ${ui.schedMonth === m ? "selected" : ""}>${m === "ALL" ? "All Months" : esc(m)}</option>`).join("")}
+        </select>
+        <select class="select" id="schedSubjSel">
+          <option value="ALL" ${ui.schedSubj === "ALL" ? "selected" : ""}>All Subjects</option>
+          <option value="AN" ${ui.schedSubj === "AN" ? "selected" : ""}>Anatomy</option>
+          <option value="PY" ${ui.schedSubj === "PY" ? "selected" : ""}>Physiology</option>
+          <option value="BC" ${ui.schedSubj === "BC" ? "selected" : ""}>Biochemistry</option>
+          <option value="OTHER" ${ui.schedSubj === "OTHER" ? "selected" : ""}>Other / Holiday</option>
+        </select>
+        <select class="select" id="schedTypeSel">
+          ${["ALL", "LECTURE", "LECTURE+DH", "PRACTICAL", "SGT", "SDL", "ECE", "EXAM", "HOLIDAY"].map((t) => `<option value="${t}" ${ui.schedType === t ? "selected" : ""}>${t === "ALL" ? "All Types" : t}</option>`).join("")}
+        </select>
+      </div>
+
+      <div class="muted mono" style="font-size:11px;margin-bottom:8px;">Showing ${filteredDays.length} day(s) · Ref date ${esc(ev.refDate)} · Change Batch or Ref date in <strong>Data</strong></div>
+
+      ${filteredDays.length ? filteredDays.map((day) => {
+        const isToday = day.date === ev.refDate;
+        return `
+          <div class="day-card ${isToday ? "is-today" : ""}">
+            <div class="day-head">
+              <div>
+                <span class="day-date">${esc(day.date)} · ${esc(day.day)}</span>
+                ${isToday ? `<span class="badge badge-accent" style="margin-left:6px;">TODAY</span>` : ""}
+              </div>
+              <span class="badge">${esc(day.month)}</span>
+            </div>
+            ${day.sessions.map(({ s, bt, key }) => {
+              const chk = st.classChecks[key] || { pre: false, done: false };
+              const showFull = ui.schedExpandRaw[key];
+              const codes = bt.filtered ? Engine.parseCodesFromText(bt.text) : (s.codes || []);
+              return `
+                <div class="session-row ${chk.done ? "done" : ""}">
+                  <div class="session-time">${esc(s.time)}</div>
+                  <div class="session-subj" style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${subjBadge(s.subject)}
+                    <span class="badge ${s.type === "EXAM" ? "badge-danger" : s.type === "HOLIDAY" ? "badge-cold" : ""}">${esc(s.type)}</span>
+                  </div>
+                  <div class="session-body">
+                    <div style="font-size:12.5px;font-weight:500;">${esc(showFull ? s.raw : bt.text)}</div>
+                    <div class="row-meta">
+                      ${codes.map((c) => {
+                        const lv = st.mastery[c]?.level || 0;
+                        return `<span class="chip-code" data-open-comp="${esc(c)}" style="${lv >= 3 ? "border-color:var(--ok);color:var(--ok);" : ""}">${esc(c)} · L${lv}</span>`;
+                      }).join("")}
+                      ${bt.isMerged && bt.filtered ? `<button class="btn btn-xs" data-expand-raw="${esc(key)}">${showFull ? "Only " + batch : "All Batches"}</button>` : ""}
+                    </div>
+                  </div>
+                  <div class="session-act" style="display:flex;gap:10px;align-items:center;">
+                    ${s.type !== "HOLIDAY" ? `
+                      <label class="check-row"><input type="checkbox" data-chk-key="${esc(key)}" data-chk-field="pre" ${chk.pre ? "checked" : ""}>Pre</label>
+                      <label class="check-row"><input type="checkbox" data-chk-key="${esc(key)}" data-chk-field="done" ${chk.done ? "checked" : ""}>Done</label>
+                    ` : ""}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        `;
+      }).join("") : `
+        <div class="card" style="text-align:center;padding:24px;">
+          <div class="muted">No classes match these filters. Try switching to <strong>Past Classes</strong> or <strong>All</strong>.</div>
+        </div>
+      `}
+    `;
+  }
+
+  /* -----------------------------------------------------------------------
+   * VIEW 3: CBME 2024 COMPETENCIES (All 632)
+   * ----------------------------------------------------------------------- */
+  function renderCompetencies(ev, st) {
+    const topics = ui.data.competencies.topics[ui.compSubj] || [];
+    const q = ui.compQuery.trim().toLowerCase();
+
+    const filtered = ui.data.competencies.competencies.filter((c) => {
+      if (c.subject !== ui.compSubj) return false;
+      if (ui.compTopic !== "ALL" && String(c.topicNum) !== ui.compTopic) return false;
+      if (ui.compCore === "CORE" && !c.core) return false;
+      if (ui.compCore === "NON" && c.core) return false;
+      const lv = st.mastery[c.code]?.level || 0;
+      if (ui.compStatus === "UNSEEN" && lv !== 0) return false;
+      if (ui.compStatus === "LEARNING" && (lv < 1 || lv > 2)) return false;
+      if (ui.compStatus === "STRONG" && lv < 3) return false;
+      const si = ev.schedIdx.map[c.code];
+      const sStat = si ? si.status : "unscheduled";
+      if (ui.compSched === "TAUGHT" && sStat !== "taught" && sStat !== "today") return false;
+      if (ui.compSched === "UPCOMING" && sStat !== "upcoming") return false;
+      if (ui.compSched === "BACKLOG" && !((sStat === "taught" || sStat === "today") && lv <= 1)) return false;
+      if (q && !`${c.code} ${c.topicTitle} ${c.description}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const ss = ev.subjectStats[ui.compSubj];
+    const shown = filtered.slice(0, ui.compLimit);
+
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">NMC CBME 2024 Competencies</h1>
+          <p class="page-sub">${ss.name}: <span class="mono">${ss.mastered}</span> mastered · <span class="mono">${ss.studiedPlus}/${ss.compTotal}</span> studied+ · <span class="mono">${ss.backlogCount}</span> taught backlog</p>
+        </div>
+        <div class="seg-group">
+          ${Engine.SUBJECTS.map((s) => `<button class="seg-btn ${ui.compSubj === s ? "active" : ""}" data-cs="${s}">${s} (${ev.subjectStats[s].compTotal})</button>`).join("")}
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-wrap">
+          <input class="input" id="compSearch" placeholder="Search AN1.1, brachial plexus, glycolysis, enzyme..." value="${esc(ui.compQuery)}">
+        </div>
+        <select class="select" id="compTopicSel" style="max-width:220px;">
+          <option value="ALL">All Topics (${topics.length})</option>
+          ${topics.map((t) => `<option value="${t.num}" ${ui.compTopic === String(t.num) ? "selected" : ""}>${t.num}. ${esc(t.title.slice(0, 32))}</option>`).join("")}
+        </select>
+        <select class="select" id="compCoreSel">
+          <option value="ALL" ${ui.compCore === "ALL" ? "selected" : ""}>Core + Non</option>
+          <option value="CORE" ${ui.compCore === "CORE" ? "selected" : ""}>Core Only</option>
+          <option value="NON" ${ui.compCore === "NON" ? "selected" : ""}>Non-Core</option>
+        </select>
+        <select class="select" id="compSchedSel">
+          <option value="ALL" ${ui.compSched === "ALL" ? "selected" : ""}>Any Schedule</option>
+          <option value="TAUGHT" ${ui.compSched === "TAUGHT" ? "selected" : ""}>Taught in Class</option>
+          <option value="BACKLOG" ${ui.compSched === "BACKLOG" ? "selected" : ""}>Taught Backlog (L0-1)</option>
+          <option value="UPCOMING" ${ui.compSched === "UPCOMING" ? "selected" : ""}>Upcoming</option>
+        </select>
+        <select class="select" id="compStatusSel">
+          <option value="ALL" ${ui.compStatus === "ALL" ? "selected" : ""}>Any Mastery</option>
+          <option value="UNSEEN" ${ui.compStatus === "UNSEEN" ? "selected" : ""}>0 · Unseen</option>
+          <option value="LEARNING" ${ui.compStatus === "LEARNING" ? "selected" : ""}>1–2 · Skim/Studied</option>
+          <option value="STRONG" ${ui.compStatus === "STRONG" ? "selected" : ""}>3–4 · Confident/Mastered</option>
+        </select>
+      </div>
+
+      <div class="muted mono" style="font-size:11px;margin-bottom:8px;">Showing ${shown.length} of ${filtered.length} matching competencies · 0=Unseen 1=Skim 2=Studied 3=Confident 4=Mastered</div>
+
+      <div class="table-wrap">
+        <table class="bbs">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Competency &amp; Topic</th>
+              <th>Class</th>
+              <th>Mastery (0→4)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${shown.map((c) => {
+              const lv = st.mastery[c.code]?.level || 0;
+              const si = ev.schedIdx.map[c.code];
+              return `
+                <tr>
+                  <td style="white-space:nowrap;">
+                    <span class="chip-code" data-open-comp="${esc(c.code)}">${esc(c.code)}</span>
+                    <div style="margin-top:4px;display:flex;gap:3px;flex-wrap:wrap;">
+                      <span class="badge ${c.core ? "" : "badge-cold"}">${c.core ? "C" : "NC"}</span>
+                      ${c.level ? `<span class="badge">${esc(c.level)}</span>` : ""}
+                    </div>
+                  </td>
+                  <td>
+                    <div style="font-size:12.5px;cursor:pointer;" data-open-comp="${esc(c.code)}">${esc(c.description)}</div>
+                    <div class="muted mono" style="font-size:10px;margin-top:3px;">T${c.topicNum}: ${esc(c.topicTitle)} ${c.domain ? `· ${esc(c.domain)}` : ""}</div>
+                  </td>
+                  <td style="white-space:nowrap;">
+                    ${si ? `<span class="badge ${si.status === "today" ? "badge-accent" : si.status === "taught" ? (lv <= 1 ? "badge-warn" : "badge-ok") : "badge-accent"}">${si.status.toUpperCase()}</span><div class="mono muted" style="font-size:10px;margin-top:2px;">${fmtDateShort(si.lastDate)}</div>` : `<span class="muted" style="font-size:11px;">—</span>`}
+                  </td>
+                  <td>
+                    <div class="mastery-strip">
+                      ${[0, 1, 2, 3, 4].map((i) => `<button class="m-btn lvl-${i} ${lv === i ? "active" : ""}" data-comp-rate="${esc(c.code)}" data-rlvl="${i}" title="${Engine.MASTERY_LABELS[i]}">${i}</button>`).join("")}
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+
+      ${filtered.length > shown.length ? `
+        <div style="text-align:center;margin-top:12px;">
+          <button class="btn" id="compLoadMore">Load More (${filtered.length - shown.length} remaining)</button>
+        </div>
+      ` : ""}
+    `;
+  }
+
+  /* -----------------------------------------------------------------------
+   * VIEW 4: EXAM INTEL & KMC/MAHE PYQ BANK
+   * ----------------------------------------------------------------------- */
+  function renderExam(ev, st) {
+    const ep = ui.data.examPattern;
+    const header = `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">MTMC / MAHE Exam Pattern &amp; PYQ Bank</h1>
+          <p class="page-sub">Grounded in KMC Manipal papers (2020–2024), MTMC FA-1 dossier &amp; official NMC CBME 2024 rules.</p>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQ Bank (1,240 Qs)</button>
+          <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Exam Blueprint</button>
+        </div>
+      </div>
+    `;
+
+    if (ui.examSub === "BLUEPRINT") {
+      return header + `
+        <div class="grid grid-2" style="margin-bottom:12px;">
+          <div class="card">
+            <div class="card-head"><h2 class="card-title">Official NMC CBME 2024 Passing Rules</h2></div>
+            <div class="grid grid-3" style="gap:8px;margin-bottom:10px;">
+              <div class="kpi-cell"><div class="kpi-val">${ep.passingCriteria.theoryMinPct}%</div><div class="kpi-lbl">Min Theory</div></div>
+              <div class="kpi-cell"><div class="kpi-val">${ep.passingCriteria.practicalMinPct}%</div><div class="kpi-lbl">Min Practical</div></div>
+              <div class="kpi-cell"><div class="kpi-val">${ep.passingCriteria.aggregateMinPct}%</div><div class="kpi-lbl">Aggregate Pass</div></div>
+            </div>
+            <div class="callout callout-warn" style="margin-bottom:8px;">
+              <strong>Internal Assessment Eligibility:</strong> Minimum <strong>${ep.passingCriteria.iaEligibilityPct}%</strong> combined aggregate in each subject to sit for University Exams.
+            </div>
+            <div class="callout callout-danger">
+              <strong>Attendance Mandate:</strong> Minimum <strong>${ep.passingCriteria.theoryAttendanceMinPct}% Theory</strong> &amp; <strong>${ep.passingCriteria.practicalAttendanceMinPct}% Practicals</strong>. Below ${ep.passingCriteria.disqualifyAttendancePct}% risks disqualification.
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2 class="card-title">MTMC FA-1 Verified Format (Biochemistry)</h2><span class="badge badge-accent">E-PAD</span></div>
+            <div class="list-stack">
+              <div class="row-item"><div class="row-main"><div class="row-title">Theory · ${ep.mtmcFA1Biochem.theoryMarks} Marks (${esc(ep.mtmcFA1Biochem.theoryDuration)})</div><div class="muted" style="font-size:12px;">${esc(ep.mtmcFA1Biochem.theoryBreakdown)}</div><div class="row-meta"><span class="badge">${esc(ep.mtmcFA1Biochem.theoryDate)}</span><span class="badge">${esc(ep.mtmcFA1Biochem.theorySyllabus)}</span></div></div></div>
+              <div class="row-item"><div class="row-main"><div class="row-title">Viva Voce · ${ep.mtmcFA1Biochem.vivaMarks} Marks (${esc(ep.mtmcFA1Biochem.vivaDuration)})</div><div class="muted" style="font-size:12px;">${esc(ep.mtmcFA1Biochem.vivaWindow)}</div><div class="row-meta"><span class="badge">${esc(ep.mtmcFA1Biochem.vivaSyllabus)}</span></div></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-head"><h2 class="card-title">NMC Annexure 9 Theory Paper Blueprint (${esc(ep.paperBlueprint.duration)} · ${ep.paperBlueprint.totalMarks} Marks)</h2></div>
+          <div class="table-wrap">
+            <table class="bbs">
+              <thead><tr><th>Part</th><th>Question Type</th><th>Count</th><th>Marks</th><th>Focus</th></tr></thead>
+              <tbody>
+                ${ep.paperBlueprint.sections.map((sec) => `
+                  <tr>
+                    <td class="mono fw-700">${esc(sec.part)}</td>
+                    <td class="fw-600">${esc(sec.type)}</td>
+                    <td class="mono">${esc(sec.count)}</td>
+                    <td class="mono">${esc(sec.marks)}</td>
+                    <td class="text-2">${esc(sec.note)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid grid-3">
+          ${Engine.SUBJECTS.map((s) => `
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">${subjBadge(s)} ${Engine.SUBJ_NAMES[s]} (300 Marks)</h2></div>
+              <div class="muted mono" style="font-size:11px;margin-bottom:8px;">Paper 1: 100 · Paper 2: 100 · Practical+Viva: 100</div>
+              <div class="list-stack">
+                <div class="callout" style="border-left-color:var(--${s.toLowerCase()});"><strong>Paper 1:</strong> ${esc(ep.paperSplitNotes[s].paper1)}</div>
+                <div class="callout" style="border-left-color:var(--${s.toLowerCase()});"><strong>Paper 2:</strong> ${esc(ep.paperSplitNotes[s].paper2)}</div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    // PYQS tab
+    const pd = ui.data.pyqs[ui.pyqSubj];
+    const chapters = pd.chapters;
+    const maxChQ = Math.max(1, ...chapters.map((c) => c.totalQuestions));
+    const q = ui.pyqQuery.trim().toLowerCase();
+
+    const rows = [];
+    chapters.forEach((ch) => {
+      if (ui.pyqChap !== "ALL" && ch.chapter !== ui.pyqChap) return;
+      ch.topics.forEach((t) => {
+        if (ui.pyqTier !== "ALL" && t.tier !== ui.pyqTier) return;
+        const key = Engine.makePyqKey(ui.pyqSubj, ch.chapter, t.topic);
+        const lv = st.pyqStatus[key]?.level || 0;
+        if (ui.pyqStatus === "TODO" && lv !== 0) return;
+        if (ui.pyqStatus === "DONE" && lv < 2) return;
+        if (q) {
+          const blob = `${ch.chapter} ${t.topic} ${t.questions.map((x) => x.text + " " + x.paper).join(" ")}`.toLowerCase();
+          if (!blob.includes(q)) return;
+        }
+        rows.push({ ch, t, key, lv });
+      });
+    });
+    rows.sort((a, b) => b.t.count - a.t.count);
+    const shown = rows.slice(0, ui.pyqLimit);
+
+    return header + `
+      <div class="card" style="margin-bottom:12px;">
+        <div class="card-head">
+          <h2 class="card-title">Chapter Weightage · ${esc(Engine.SUBJ_NAMES[ui.pyqSubj])}</h2>
+          <span class="badge">${esc(pd.papersNote)}</span>
+        </div>
+        <div class="grid grid-2" style="gap:8px;">
+          ${chapters.slice().sort((a, b) => b.totalQuestions - a.totalQuestions).map((ch) => `
+            <div style="cursor:pointer;" data-pick-chap="${esc(ch.chapter)}">
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;">
+                <span class="fw-600">${esc(ch.chapter)}</span>
+                <span class="mono muted">${ch.totalQuestions} Qs${ch.paperPct ? ` · ${ch.paperPct}%` : ""}</span>
+              </div>
+              <div class="bar"><div class="bar-fill ${ui.pyqSubj.toLowerCase()}" style="width:${(ch.totalQuestions / maxChQ) * 100}%"></div></div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="seg-group">
+          ${Engine.SUBJECTS.map((s) => `<button class="seg-btn ${ui.pyqSubj === s ? "active" : ""}" data-ps="${s}">${s}</button>`).join("")}
+        </div>
+        <div class="search-wrap">
+          <input class="input" id="pyqSearch" placeholder="Search topic or past question text..." value="${esc(ui.pyqQuery)}">
+        </div>
+        <select class="select" id="pyqChapSel">
+          <option value="ALL">All Chapters</option>
+          ${chapters.map((ch) => `<option value="${esc(ch.chapter)}" ${ui.pyqChap === ch.chapter ? "selected" : ""}>${esc(ch.chapter)}</option>`).join("")}
+        </select>
+        <select class="select" id="pyqTierSel">
+          <option value="ALL" ${ui.pyqTier === "ALL" ? "selected" : ""}>All Tiers</option>
+          <option value="HOT" ${ui.pyqTier === "HOT" ? "selected" : ""}>HOT (3×+)</option>
+          <option value="WARM" ${ui.pyqTier === "WARM" ? "selected" : ""}>WARM (2×)</option>
+          <option value="COLD" ${ui.pyqTier === "COLD" ? "selected" : ""}>COLD (1×)</option>
+        </select>
+        <select class="select" id="pyqStatusSel">
+          <option value="ALL" ${ui.pyqStatus === "ALL" ? "selected" : ""}>All Status</option>
+          <option value="TODO" ${ui.pyqStatus === "TODO" ? "selected" : ""}>Todo</option>
+          <option value="DONE" ${ui.pyqStatus === "DONE" ? "selected" : ""}>Written / Ready</option>
+        </select>
+      </div>
+
+      <div class="muted mono" style="font-size:11px;margin-bottom:8px;">Showing ${shown.length} of ${rows.length} topics (sorted most repeated first) · Click a topic to view actual past exam questions</div>
+
+      ${shown.map(({ ch, t, key, lv }) => {
+        const isOpen = !!ui.pyqOpen[key];
+        return `
+          <div class="pyq-topic">
+            <div class="pyq-topic-head" data-toggle-pyq="${esc(key)}">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;font-size:13px;">${esc(t.topic)}</div>
+                <div class="row-meta">
+                  <span class="badge ${t.tier === "HOT" ? "badge-hot" : t.tier === "WARM" ? "badge-warm" : "badge-cold"}">${t.tier} ${t.count}×</span>
+                  <span class="badge">${esc(t.type)}</span>
+                  <span class="muted mono" style="font-size:10px;">${esc(ch.chapter)}</span>
+                </div>
+              </div>
+              <div class="mastery-strip" data-stop-prop="1">
+                ${Engine.PYQ_LABELS.map((lbl, i) => `<button class="m-btn lvl-${i === 0 ? 0 : i === 1 ? 2 : i === 2 ? 3 : 4} ${lv === i ? "active" : ""}" data-pyq-rate="${esc(key)}" data-plvl="${i}" title="${lbl}">${lbl[0]}</button>`).join("")}
+              </div>
+            </div>
+            ${isOpen ? `
+              <div class="pyq-body">
+                ${t.papers ? `<div class="muted mono" style="font-size:10.5px;">Papers: ${esc(t.papers)}</div>` : ""}
+                ${t.questions.length ? t.questions.map((qn) => `
+                  <div class="q-item">
+                    <span class="badge ${qn.kind === "LAQ" ? "badge-hot" : "badge-accent"}" style="margin-right:6px;">${esc(qn.kind)}</span>
+                    ${qn.paper ? `<span class="mono muted" style="font-size:11px;margin-right:6px;">[${esc(qn.paper)}]</span>` : ""}
+                    <span>${esc(qn.text)}</span>
+                  </div>
+                `).join("") : `<div class="muted" style="font-size:12px;">No extracted prompt text.</div>`}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("")}
+
+      ${rows.length > shown.length ? `
+        <div style="text-align:center;margin-top:12px;">
+          <button class="btn" id="pyqLoadMore">Load More (${rows.length - shown.length} remaining)</button>
+        </div>
+      ` : ""}
+    `;
+  }
+
+  /* -----------------------------------------------------------------------
+   * VIEW 5: MARKS & STANDALONE JUDGE
+   * ----------------------------------------------------------------------- */
+  function buildTrendSVG(marks) {
+    if (!marks.length) {
+      return `<div class="muted" style="text-align:center;padding:24px;font-size:12px;">Log at least 1 assessment mark to generate your live trend chart vs 40% / 50% / 75% cutoffs.</div>`;
+    }
+    const pts = marks.slice().reverse(); // oldest -> newest
+    const W = 680, H = 200, padL = 36, padR = 16, padT = 16, padB = 28;
+    const iw = W - padL - padR, ih = H - padT - padB;
+    const xAt = (i) => pts.length === 1 ? padL + iw / 2 : padL + (i / (pts.length - 1)) * iw;
+    const yAt = (pct) => padT + ih - (Math.max(0, Math.min(100, pct)) / 100) * ih;
+
+    const colorOf = (s) => s === "AN" ? "var(--an)" : s === "PY" ? "var(--py)" : "var(--bc)";
+    const linePath = pts.map((m, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt((m.obtained / m.max) * 100).toFixed(1)}`).join(" ");
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+        ${[0, 40, 50, 75, 100].map((v) => `
+          <line x1="${padL}" x2="${W - padR}" y1="${yAt(v)}" y2="${yAt(v)}"
+            stroke="${v === 40 ? "var(--danger)" : v === 50 ? "var(--warn)" : v === 75 ? "var(--ok)" : "var(--border)"}"
+            stroke-width="1" ${v === 40 || v === 50 || v === 75 ? 'stroke-dasharray="4 3"' : ""}/>
+          <text x="${padL - 5}" y="${yAt(v) + 3}" text-anchor="end" fill="var(--muted)" font-size="9" font-family="monospace">${v}%</text>
+        `).join("")}
+        ${pts.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="2"/>` : ""}
+        ${pts.map((m, i) => {
+          const pct = Math.round((m.obtained / m.max) * 100);
+          return `
+            <rect x="${xAt(i) - 4}" y="${yAt(pct) - 4}" width="8" height="8" rx="1" fill="${colorOf(m.subject)}" stroke="var(--surface)" stroke-width="1.5">
+              <title>${esc(m.date)} · ${esc(m.title)} (${m.obtained}/${m.max} = ${pct}%)</title>
+            </rect>
+            <text x="${xAt(i)}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-family="monospace">${esc(fmtDateShort(m.date))}</text>
+          `;
+        }).join("")}
+      </svg>
+    `;
+  }
+
+  function renderMarks(ev, st) {
+    const filtered = st.marks.filter((m) => ui.marksSubj === "ALL" || m.subject === ui.marksSubj);
+
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Marks Logger &amp; Standalone Judge</h1>
+          <p class="page-sub">Tracks FA, PCT, Sessional, Viva, OSPE &amp; self-quizzes against NMC 40% / 50% / Target ${st.profile.targetScore}% cutoffs.</p>
+        </div>
+        <button class="btn btn-primary btn-sm" id="marksAddBtn">+ Log Assessment</button>
+      </div>
+
+      <div class="grid grid-3" style="margin-bottom:12px;">
+        ${Engine.SUBJECTS.map((s) => {
+          const ss = ev.subjectStats[s];
+          const th = ss.marks.theoryPct, pr = ss.marks.practicalPct, tot = ss.marks.pct;
+          return `
+            <div class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <span class="card-title">${subjBadge(s)} ${ss.name}</span>
+                <span class="badge ${ss.passRisk ? "badge-danger" : tot !== null ? "badge-ok" : "badge-cold"}">${ss.passRisk ? "PASS RISK" : tot !== null ? "ON TRACK" : "NO MARKS"}</span>
+              </div>
+              <div class="grid grid-3" style="gap:6px;margin-bottom:8px;">
+                <div class="kpi-cell" style="padding:7px;"><div class="kpi-val" style="font-size:15px;">${th !== null ? Math.round(th) + "%" : "—"}</div><div class="kpi-lbl">Theory ≥40</div></div>
+                <div class="kpi-cell" style="padding:7px;"><div class="kpi-val" style="font-size:15px;">${pr !== null ? Math.round(pr) + "%" : "—"}</div><div class="kpi-lbl">Pract ≥40</div></div>
+                <div class="kpi-cell" style="padding:7px;"><div class="kpi-val" style="font-size:15px;">${tot !== null ? Math.round(tot) + "%" : "—"}</div><div class="kpi-lbl">Agg ≥50</div></div>
+              </div>
+              <div class="mono muted" style="font-size:10.5px;">
+                ${ss.marks.count} test(s) · Attendance: Th ${ss.thAttPct !== null ? ss.thAttPct.toFixed(0) + "%" : "—"} / Pr ${ss.prAttPct !== null ? ss.prAttPct.toFixed(0) + "%" : "—"}
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="grid grid-asym" style="margin-bottom:12px;">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Score Trend vs NMC Cutoffs</h2>
+            <div class="seg-group">
+              ${["ALL", "AN", "PY", "BC"].map((s) => `<button class="seg-btn ${ui.marksSubj === s ? "active" : ""}" data-ms="${s}">${s}</button>`).join("")}
+            </div>
+          </div>
+          <div class="chart-box">${buildTrendSVG(filtered)}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">Weak Tags Detected (&lt;70%)</h2></div>
+          ${ev.weakTags.length ? `
+            <div class="list-stack">
+              ${ev.weakTags.map((wt) => `
+                <div class="row-item" style="padding:8px 10px;">
+                  <div class="row-main">
+                    <div class="row-title">${esc(wt.tag)}</div>
+                    <div class="row-meta">${subjBadge(wt.subject)}<span class="badge ${wt.avg < 50 ? "badge-danger" : "badge-warn"}">AVG ${wt.avg}%</span><span class="badge">${wt.count} test(s)</span></div>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : `<div class="muted" style="font-size:12px;">No weak tags flagged yet. When you log marks below 70% with chapter/topic tags, the engine pinpoints them here automatically.</div>`}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2 class="card-title">Assessment History (${filtered.length})</h2></div>
+        ${filtered.length ? `
+          <div class="table-wrap">
+            <table class="bbs">
+              <thead><tr><th>Date</th><th>Subj</th><th>Type</th><th>Title &amp; Tags</th><th>Score</th><th>%</th><th></th></tr></thead>
+              <tbody>
+                ${filtered.map((m) => {
+                  const pct = Math.round((m.obtained / Math.max(1, m.max)) * 100);
+                  return `
+                    <tr>
+                      <td class="mono" style="white-space:nowrap;">${esc(m.date)}</td>
+                      <td>${subjBadge(m.subject)}</td>
+                      <td><span class="badge">${esc(m.type)}</span></td>
+                      <td>
+                        <div class="fw-600">${esc(m.title)}</div>
+                        ${m.topicTags?.length ? `<div class="row-meta">${m.topicTags.map((t) => `<span class="badge">${esc(t)}</span>`).join("")}</div>` : ""}
+                        ${m.notes ? `<div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(m.notes)}</div>` : ""}
+                      </td>
+                      <td class="mono tnum" style="white-space:nowrap;">${m.obtained}/${m.max}</td>
+                      <td><span class="badge ${pct >= 75 ? "badge-ok" : pct >= 50 ? "badge-accent" : pct >= 40 ? "badge-warn" : "badge-danger"}">${pct}%</span></td>
+                      <td><button class="btn btn-xs" data-edit-mark="${esc(m.id)}">Edit</button></td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="muted" style="text-align:center;padding:20px;font-size:12.5px;">No marks logged yet. Click <strong>+ Log Assessment</strong> to enter your FA-1, Viva, PCT, or self-quiz scores.</div>`}
+      </div>
+    `;
+  }
+
+  /* -----------------------------------------------------------------------
+   * RENDER & EVENT BINDING
+   * ----------------------------------------------------------------------- */
+  function render() {
+    if (!ui.data) return;
+    const st = Store.get();
+    const ev = Engine.evaluate(ui.data, st);
+    document.getElementById("topBatchBadge").textContent = st.profile.batch;
+
+    const root = document.getElementById("appRoot");
+    if (ui.tab === "dashboard") root.innerHTML = renderDashboard(ev, st);
+    else if (ui.tab === "schedule") root.innerHTML = renderSchedule(ev, st);
+    else if (ui.tab === "competencies") root.innerHTML = renderCompetencies(ev, st);
+    else if (ui.tab === "exam") root.innerHTML = renderExam(ev, st);
+    else if (ui.tab === "marks") root.innerHTML = renderMarks(ev, st);
+
+    bindViewEvents(ev, st);
+  }
+
+  function bindViewEvents(ev, st) {
+    document.querySelectorAll("[data-go-tab]").forEach((el) => {
+      el.onclick = () => setTab(el.getAttribute("data-go-tab"));
+    });
+    document.querySelectorAll("[data-open-comp]").forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        openCompModal(el.getAttribute("data-open-comp"));
+      };
+    });
+
+    // Dashboard buttons
+    const dStudy = document.getElementById("dashLogStudy");
+    if (dStudy) dStudy.onclick = openStudyLogModal;
+    const dMarks = document.getElementById("dashLogMarks");
+    if (dMarks) dMarks.onclick = () => openMarksModal();
+
+    document.querySelectorAll("[data-q-action]").forEach((btn) => {
+      btn.onclick = () => {
+        const q = ev.queue.find((x) => x.id === btn.getAttribute("data-q-action"));
+        if (!q) return;
+        if (q.targetCode) {
+          openCompModal(q.targetCode);
+        } else if (q.actionTab === "exam") {
+          ui.examSub = "PYQS";
+          ui.pyqSubj = q.pyqSubj;
+          ui.pyqChap = "ALL";
+          ui.pyqTier = "ALL";
+          ui.pyqQuery = q.pyqQuery;
+          setTab("exam");
+        } else {
+          setTab(q.actionTab);
+        }
+      };
+    });
+
+    // Schedule controls
+    document.querySelectorAll("[data-sw]").forEach((b) => {
+      b.onclick = () => { ui.schedWindow = b.getAttribute("data-sw"); render(); };
+    });
+    const sSearch = document.getElementById("schedSearch");
+    if (sSearch) sSearch.oninput = (e) => { ui.schedQuery = e.target.value; render(); const el = document.getElementById("schedSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    const sMonth = document.getElementById("schedMonthSel");
+    if (sMonth) sMonth.onchange = (e) => { ui.schedMonth = e.target.value; render(); };
+    const sSubj = document.getElementById("schedSubjSel");
+    if (sSubj) sSubj.onchange = (e) => { ui.schedSubj = e.target.value; render(); };
+    const sType = document.getElementById("schedTypeSel");
+    if (sType) sType.onchange = (e) => { ui.schedType = e.target.value; render(); };
+    document.querySelectorAll("[data-chk-key]").forEach((inp) => {
+      inp.onchange = () => {
+        Store.toggleClassCheck(inp.getAttribute("data-chk-key"), inp.getAttribute("data-chk-field"));
+        render();
+      };
+    });
+    document.querySelectorAll("[data-expand-raw]").forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.getAttribute("data-expand-raw");
+        ui.schedExpandRaw[k] = !ui.schedExpandRaw[k];
+        render();
+      };
+    });
+
+    // CBME controls
+    document.querySelectorAll("[data-cs]").forEach((b) => {
+      b.onclick = () => { ui.compSubj = b.getAttribute("data-cs"); ui.compTopic = "ALL"; ui.compLimit = 60; render(); };
+    });
+    const cSearch = document.getElementById("compSearch");
+    if (cSearch) cSearch.oninput = (e) => { ui.compQuery = e.target.value; ui.compLimit = 60; render(); const el = document.getElementById("compSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    const cTopic = document.getElementById("compTopicSel");
+    if (cTopic) cTopic.onchange = (e) => { ui.compTopic = e.target.value; render(); };
+    const cCore = document.getElementById("compCoreSel");
+    if (cCore) cCore.onchange = (e) => { ui.compCore = e.target.value; render(); };
+    const cSched = document.getElementById("compSchedSel");
+    if (cSched) cSched.onchange = (e) => { ui.compSched = e.target.value; render(); };
+    const cStatus = document.getElementById("compStatusSel");
+    if (cStatus) cStatus.onchange = (e) => { ui.compStatus = e.target.value; render(); };
+    const cMore = document.getElementById("compLoadMore");
+    if (cMore) cMore.onclick = () => { ui.compLimit += 80; render(); };
+    document.querySelectorAll("[data-comp-rate]").forEach((btn) => {
+      btn.onclick = () => {
+        const code = btn.getAttribute("data-comp-rate");
+        const lvl = Number(btn.getAttribute("data-rlvl"));
+        Store.setMastery(code, lvl);
+        toast(`${code} → ${Engine.MASTERY_LABELS[lvl]}`);
+        render();
+      };
+    });
+
+    // Exam & PYQs controls
+    document.querySelectorAll("[data-exsub]").forEach((b) => {
+      b.onclick = () => { ui.examSub = b.getAttribute("data-exsub"); render(); };
+    });
+    document.querySelectorAll("[data-ps]").forEach((b) => {
+      b.onclick = () => { ui.pyqSubj = b.getAttribute("data-ps"); ui.pyqChap = "ALL"; ui.pyqLimit = 50; render(); };
+    });
+    document.querySelectorAll("[data-pick-chap]").forEach((el) => {
+      el.onclick = () => {
+        const ch = el.getAttribute("data-pick-chap");
+        ui.pyqChap = ui.pyqChap === ch ? "ALL" : ch;
+        render();
+      };
+    });
+    const pSearch = document.getElementById("pyqSearch");
+    if (pSearch) pSearch.oninput = (e) => { ui.pyqQuery = e.target.value; ui.pyqLimit = 50; render(); const el = document.getElementById("pyqSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    const pChap = document.getElementById("pyqChapSel");
+    if (pChap) pChap.onchange = (e) => { ui.pyqChap = e.target.value; render(); };
+    const pTier = document.getElementById("pyqTierSel");
+    if (pTier) pTier.onchange = (e) => { ui.pyqTier = e.target.value; render(); };
+    const pStatus = document.getElementById("pyqStatusSel");
+    if (pStatus) pStatus.onchange = (e) => { ui.pyqStatus = e.target.value; render(); };
+    const pMore = document.getElementById("pyqLoadMore");
+    if (pMore) pMore.onclick = () => { ui.pyqLimit += 60; render(); };
+
+    document.querySelectorAll("[data-toggle-pyq]").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest("[data-stop-prop]")) return;
+        const k = el.getAttribute("data-toggle-pyq");
+        ui.pyqOpen[k] = !ui.pyqOpen[k];
+        render();
+      };
+    });
+    document.querySelectorAll("[data-pyq-rate]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const k = btn.getAttribute("data-pyq-rate");
+        const lv = Number(btn.getAttribute("data-plvl"));
+        Store.setPyqStatus(k, lv);
+        toast(`PYQ → ${Engine.PYQ_LABELS[lv]}`);
+        render();
+      };
+    });
+
+    // Marks controls
+    const mAdd = document.getElementById("marksAddBtn");
+    if (mAdd) mAdd.onclick = () => openMarksModal();
+    document.querySelectorAll("[data-ms]").forEach((b) => {
+      b.onclick = () => { ui.marksSubj = b.getAttribute("data-ms"); render(); };
+    });
+    document.querySelectorAll("[data-edit-mark]").forEach((btn) => {
+      btn.onclick = () => {
+        const entry = st.marks.find((x) => x.id === btn.getAttribute("data-edit-mark"));
+        if (entry) openMarksModal(entry);
+      };
+    });
+  }
+
+  /* -----------------------------------------------------------------------
+   * BOOTSTRAP
+   * ----------------------------------------------------------------------- */
+  async function init() {
+    // Theme init
+    const st = Store.get();
+    document.documentElement.setAttribute("data-theme", st.theme || "light");
+    const themeBtn = document.getElementById("btnTheme");
+    const syncThemeLabel = () => {
+      themeBtn.textContent = Store.get().theme === "dark" ? "Light" : "Dark";
+    };
+    syncThemeLabel();
+    themeBtn.onclick = () => {
+      Store.setTheme(Store.get().theme === "dark" ? "light" : "dark");
+      syncThemeLabel();
+    };
+
+    document.getElementById("brandHome").onclick = () => setTab("dashboard");
+    document.getElementById("btnQuickMarks").onclick = () => openMarksModal();
+    document.getElementById("btnSettings").onclick = openSettingsModal;
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.onclick = () => setTab(btn.getAttribute("data-tab"));
+    });
+
+    try {
+      const [competencies, schedule, pyqs, examPattern] = await Promise.all([
+        fetch("./data/competencies.json").then((r) => r.json()),
+        fetch("./data/schedule.json").then((r) => r.json()),
+        fetch("./data/pyqs.json").then((r) => r.json()),
+        fetch("./data/exam_pattern.json").then((r) => r.json()),
+      ]);
+      ui.data = { competencies, schedule, pyqs, examPattern };
+      render();
+    } catch (err) {
+      document.getElementById("appRoot").innerHTML = `
+        <div class="callout callout-danger">
+          <strong>Failed to load study data JSON.</strong> If opening locally, serve via HTTP (e.g., <code>python3 -m http.server</code>) or deploy to GitHub Pages.
+          <div class="mono muted" style="margin-top:6px;">${esc(err.message)}</div>
+        </div>
+      `;
+    }
+  }
+
+  init();
+})();

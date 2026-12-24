@@ -1,0 +1,226 @@
+/* PY1 Command — LocalStorage State Manager
+ * 100% standalone client-side persistence. Zero server required.
+ */
+(function (global) {
+  const STORAGE_KEY = "py1_command_state_v1";
+
+  function todayISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function defaultState() {
+    return {
+      version: 1,
+      theme: "light",
+      profile: {
+        name: "Adnan",
+        batch: "B1",
+        targetScore: 70,
+        refDate: "", // empty = live today; user can override to browse/simulate any date
+      },
+      // mastery[code] = { level: 0..4, revisedAt: 'YYYY-MM-DD', note: '' }
+      mastery: {},
+      // pyqStatus[key] = { level: 0..3, practicedAt: 'YYYY-MM-DD' }
+      pyqStatus: {},
+      // marks = [{ id, date, subject, type, title, obtained, max, topicTags: [], notes: '' }]
+      marks: [],
+      // classChecks[sessionKey] = { pre: bool, done: bool }
+      classChecks: {},
+      // attendance = { AN: { thAtt, thTot, prAtt, prTot }, ... }
+      attendance: {
+        AN: { thAtt: 0, thTot: 0, prAtt: 0, prTot: 0 },
+        PY: { thAtt: 0, thTot: 0, prAtt: 0, prTot: 0 },
+        BC: { thAtt: 0, thTot: 0, prAtt: 0, prTot: 0 },
+      },
+      // studyLog = [{ id, date, minutes, subject, note }]
+      studyLog: [],
+    };
+  }
+
+  function mergeDefaults(raw) {
+    const def = defaultState();
+    if (!raw || typeof raw !== "object") return def;
+    const out = {
+      ...def,
+      ...raw,
+      profile: { ...def.profile, ...(raw.profile || {}) },
+      mastery: raw.mastery && typeof raw.mastery === "object" ? raw.mastery : {},
+      pyqStatus: raw.pyqStatus && typeof raw.pyqStatus === "object" ? raw.pyqStatus : {},
+      marks: Array.isArray(raw.marks) ? raw.marks : [],
+      classChecks: raw.classChecks && typeof raw.classChecks === "object" ? raw.classChecks : {},
+      studyLog: Array.isArray(raw.studyLog) ? raw.studyLog : [],
+      attendance: {
+        AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
+        PY: { ...def.attendance.PY, ...(raw.attendance?.PY || {}) },
+        BC: { ...def.attendance.BC, ...(raw.attendance?.BC || {}) },
+      },
+    };
+    return out;
+  }
+
+  let state = load();
+  const listeners = new Set();
+
+  function load() {
+    try {
+      const s = localStorage.getItem(STORAGE_KEY);
+      if (!s) return defaultState();
+      return mergeDefaults(JSON.parse(s));
+    } catch (e) {
+      return defaultState();
+    }
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn("Failed to persist state:", e);
+    }
+    listeners.forEach((fn) => {
+      try { fn(state); } catch (_) {}
+    });
+  }
+
+  function get() {
+    return state;
+  }
+
+  function getRefDate() {
+    return state.profile.refDate || todayISO();
+  }
+
+  function subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  function setTheme(theme) {
+    state.theme = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    save();
+  }
+
+  function updateProfile(patch) {
+    state.profile = { ...state.profile, ...patch };
+    save();
+  }
+
+  function setMastery(code, level, note) {
+    const prev = state.mastery[code] || { level: 0, revisedAt: "", note: "" };
+    const nextLevel = level === undefined ? prev.level : Math.max(0, Math.min(4, Number(level)));
+    const nextNote = note === undefined ? prev.note : note;
+    if (nextLevel === 0 && !nextNote) {
+      delete state.mastery[code];
+    } else {
+      state.mastery[code] = {
+        level: nextLevel,
+        revisedAt: level !== undefined && nextLevel > 0 ? todayISO() : prev.revisedAt,
+        note: nextNote,
+      };
+    }
+    save();
+  }
+
+  function setPyqStatus(key, level) {
+    const lv = Math.max(0, Math.min(3, Number(level)));
+    if (lv === 0) {
+      delete state.pyqStatus[key];
+    } else {
+      state.pyqStatus[key] = { level: lv, practicedAt: todayISO() };
+    }
+    save();
+  }
+
+  function toggleClassCheck(sessionKey, field) {
+    const prev = state.classChecks[sessionKey] || { pre: false, done: false };
+    const next = { ...prev, [field]: !prev[field] };
+    if (!next.pre && !next.done) delete state.classChecks[sessionKey];
+    else state.classChecks[sessionKey] = next;
+    save();
+  }
+
+  function upsertMark(entry) {
+    const item = {
+      id: entry.id || "m_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      date: entry.date || todayISO(),
+      subject: entry.subject || "PY",
+      type: entry.type || "FA",
+      title: String(entry.title || "").trim() || "Untitled Test",
+      obtained: Number(entry.obtained) || 0,
+      max: Math.max(1, Number(entry.max) || 100),
+      topicTags: Array.isArray(entry.topicTags) ? entry.topicTags.filter(Boolean) : [],
+      notes: String(entry.notes || "").trim(),
+    };
+    const idx = state.marks.findIndex((m) => m.id === item.id);
+    if (idx >= 0) state.marks[idx] = item;
+    else state.marks.push(item);
+    state.marks.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    save();
+    return item;
+  }
+
+  function deleteMark(id) {
+    state.marks = state.marks.filter((m) => m.id !== id);
+    save();
+  }
+
+  function setAttendance(subj, patch) {
+    if (!state.attendance[subj]) return;
+    state.attendance[subj] = { ...state.attendance[subj], ...patch };
+    save();
+  }
+
+  function addStudyLog(minutes, subject, note) {
+    state.studyLog.unshift({
+      id: "s_" + Date.now().toString(36),
+      date: todayISO(),
+      minutes: Math.max(5, Number(minutes) || 30),
+      subject: subject || "PY",
+      note: String(note || "").trim(),
+    });
+    if (state.studyLog.length > 200) state.studyLog.length = 200;
+    save();
+  }
+
+  function exportJSON() {
+    return JSON.stringify(state, null, 2);
+  }
+
+  function importJSON(rawText) {
+    const parsed = JSON.parse(rawText);
+    state = mergeDefaults(parsed);
+    document.documentElement.setAttribute("data-theme", state.theme);
+    save();
+  }
+
+  function resetAll() {
+    const theme = state.theme;
+    state = defaultState();
+    state.theme = theme;
+    save();
+  }
+
+  global.PY1Store = {
+    todayISO,
+    get,
+    getRefDate,
+    subscribe,
+    setTheme,
+    updateProfile,
+    setMastery,
+    setPyqStatus,
+    toggleClassCheck,
+    upsertMark,
+    deleteMark,
+    setAttendance,
+    addStudyLog,
+    exportJSON,
+    importJSON,
+    resetAll,
+  };
+})(window);

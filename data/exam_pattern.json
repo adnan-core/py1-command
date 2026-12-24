@@ -1,0 +1,106 @@
+{
+  "university": "MAHE Manipal (MTMC Jamshedpur)",
+  "curriculum": "NMC CBME Curriculum 2024 (No. D-11011/500/2024-AcademicCell, 12 Sep 2024)",
+  "passingCriteria": {
+    "theoryMinPct": 40,
+    "practicalMinPct": 40,
+    "aggregateMinPct": 50,
+    "iaEligibilityPct": 50,
+    "theoryAttendanceMinPct": 75,
+    "practicalAttendanceMinPct": 80,
+    "disqualifyAttendancePct": 60
+  },
+  "universityMarks": {
+    "AN": {
+      "paper1": 100,
+      "paper2": 100,
+      "practical": 100,
+      "total": 300
+    },
+    "PY": {
+      "paper1": 100,
+      "paper2": 100,
+      "practical": 100,
+      "total": 300
+    },
+    "BC": {
+      "paper1": 100,
+      "paper2": 100,
+      "practical": 100,
+      "total": 300
+    }
+  },
+  "paperBlueprint": {
+    "duration": "3 hours",
+    "totalMarks": 100,
+    "sections": [
+      {
+        "part": "Q1",
+        "type": "Scenario-based MCQs",
+        "count": "10–20 Qs",
+        "marks": "1–2 each",
+        "note": "Clinical vignette recall + application"
+      },
+      {
+        "part": "Q2",
+        "type": "Long Essay Question (LAQ)",
+        "count": "1 Q",
+        "marks": "10–12",
+        "note": "Structured sub-parts (e.g., clinical anatomy/pathway/case)"
+      },
+      {
+        "part": "Q3",
+        "type": "Reasoning Questions",
+        "count": "5 Qs",
+        "marks": "3 each (15)",
+        "note": "Explain why / physiological or biochemical basis"
+      },
+      {
+        "part": "Q4",
+        "type": "Applied / Integrated Short Notes",
+        "count": "4 Qs",
+        "marks": "4–5 each",
+        "note": "Linked to integrated modules"
+      },
+      {
+        "part": "Q5",
+        "type": "Short Notes",
+        "count": "3 Qs",
+        "marks": "5–6 each",
+        "note": "Core competency theory"
+      },
+      {
+        "part": "Q6",
+        "type": "Short Notes (incl. AETCOM)",
+        "count": "4 Qs",
+        "marks": "4–5 each",
+        "note": "Includes 1 × 5-mark AETCOM subpart"
+      }
+    ]
+  },
+  "mtmcFA1Biochem": {
+    "theoryMarks": 25,
+    "theoryDuration": "45 min (E-Pad digital stylus)",
+    "theoryDate": "2026-11-30",
+    "theorySyllabus": "Enzymology (BC2.1–BC2.5)",
+    "theoryBreakdown": "Case-based MCQs (8m) + Assertion-Reasoning MCQs (2m) + 3 × 5m Short Questions (15m)",
+    "vivaMarks": 10,
+    "vivaDuration": "8–10 min",
+    "vivaWindow": "23–26 Nov 2026 (B1: 23 Nov, B2: 24 Nov, A1: 25 Nov, A2: 26 Nov)",
+    "vivaSyllabus": "Proteins & Amino Acids (BC5.1–BC5.5)"
+  },
+  "paperSplitNotes": {
+    "AN": {
+      "paper1": "General Anatomy, Upper Limb, Lower Limb, Abdomen, Pelvis & Perineum, General Histology & related Embryology",
+      "paper2": "Thorax, Head & Neck, Brain/Neuroanatomy, Systemic Histology & Systemic Embryology"
+    },
+    "PY": {
+      "paper1": "General Physiology, Hematology, Nerve-Muscle, GIT, Renal, Endocrine & Reproduction",
+      "paper2": "CVS, Respiratory, CNS, Special Senses & Integrated Physiology"
+    },
+    "BC": {
+      "paper1": "Cell Biology, Biomolecules (Carbohydrates, Lipids, Proteins, Enzymes, Vitamins), Bioenergetics & Immunology",
+      "paper2": "Intermediary Metabolism, Molecular Biology, Clinical Biochemistry, Nutrition, Acid-Base & Organ Function Tests"
+    }
+  }
+}
