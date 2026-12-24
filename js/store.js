@@ -4,7 +4,54 @@
 (function (global) {
   const STORAGE_KEY = "py1_command_state_v1";
   const BACKUPS_KEY = "py1_command_backups_v1";
+  const BEST_BACKUP_KEY = "py1_command_best_backup_v1";
   const MAX_SNAPSHOTS = 3;
+
+  function stateWeight(st) {
+    if (!st || typeof st !== "object") return 0;
+    const mastery = Object.keys(st.mastery || {}).length;
+    const pyq = Object.keys(st.pyqStatus || {}).length;
+    const marks = (st.marks || []).length;
+    const checks = Object.keys(st.classChecks || {}).length;
+    const logs = (st.studyLog || []).length;
+    const customTodos = (st.customTodos || []).length;
+    const todoDone = Object.values(st.todoDone || {}).reduce((a, d) => a + (d && typeof d === "object" ? Object.keys(d).length : 0), 0);
+    // Only count USER-added / edited exams (exclude untouched auto-seeded cal_* exams!)
+    const userExams = (st.exams || []).filter((e) => e && e.source !== "calendar" && !String(e.id || "").startsWith("cal_")).length;
+    const att = st.attendance || {};
+    const hasAtt = ["AN", "PY", "BC"].some((s) => {
+      const a = att[s] || {};
+      return (Number(a.thAtt) || 0) > 0 || (Number(a.thTot) || 0) > 0 || (Number(a.prAtt) || 0) > 0 || (Number(a.prTot) || 0) > 0;
+    }) ? 1 : 0;
+    return mastery + pyq + marks + checks + logs + customTodos + todoDone + userExams + hasAtt;
+  }
+
+  function updateBestBackup(st) {
+    try {
+      const w = stateWeight(st);
+      if (w <= 0) return;
+      const curRaw = localStorage.getItem(BEST_BACKUP_KEY);
+      const cur = curRaw ? JSON.parse(curRaw) : null;
+      const curW = cur ? stateWeight(cur.data) : 0;
+      if (w >= curW) {
+        localStorage.setItem(BEST_BACKUP_KEY, JSON.stringify({
+          at: new Date().toISOString(),
+          weight: w,
+          summary: summarizeState(st),
+          data: JSON.parse(JSON.stringify(st)),
+        }));
+      }
+    } catch (_) {}
+  }
+
+  function getBestBackup() {
+    try {
+      const raw = localStorage.getItem(BEST_BACKUP_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   function summarizeState(st) {
     return {
@@ -19,7 +66,13 @@
   function saveSnapshot(reason, srcState) {
     try {
       const target = srcState || state;
+      const w = stateWeight(target);
+      updateBestBackup(target);
+      // Never let an empty state push real snapshots out of the 3-slot ring!
       const list = getSnapshots();
+      if (w === 0 && list.some((s) => stateWeight(s.data) > 0)) {
+        return null;
+      }
       list.unshift({
         id: "snap_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5),
         at: new Date().toISOString(),
@@ -146,18 +199,20 @@
 
   function save(opts) {
     const isCloudApply = opts && opts.fromCloud;
-    if (!isCloudApply) {
+    const isSilent = opts && opts.silent;
+    if (!isCloudApply && !isSilent) {
       state.updatedAt = new Date().toISOString();
     }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      updateBestBackup(state);
     } catch (e) {
       console.warn("Failed to persist state:", e);
     }
     listeners.forEach((fn) => {
       try { fn(state, { fromCloud: !!isCloudApply }); } catch (_) {}
     });
-    if (!isCloudApply && global.PY1Sync) {
+    if (!isCloudApply && !isSilent && global.PY1Sync) {
       global.PY1Sync.schedulePush(global.PY1Store);
     }
   }
@@ -326,7 +381,9 @@
     if (added > 0 || seeded.size !== (state.seededCalendarIds || []).length) {
       state.seededCalendarIds = Array.from(seeded);
       state.exams.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-      save();
+      // CRITICAL: save SILENTLY so auto-seeding calendar exams on a fresh device
+      // NEVER bumps updatedAt or triggers auto-push that could overwrite real cloud data!
+      save({ silent: true });
     }
     return added;
   }
@@ -455,6 +512,8 @@
     saveSnapshot,
     getSnapshots,
     restoreSnapshot,
+    getBestBackup,
+    stateWeight,
     applyCloudState,
     resetAll,
   };

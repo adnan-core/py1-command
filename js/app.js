@@ -715,9 +715,18 @@
       <div>
         <div class="label">Rollback Snapshots (Auto-saved before cloud pull / import / reset · last 3)</div>
         ${(() => {
+          const best = Store.getBestBackup ? Store.getBestBackup() : null;
+          const curW = Store.stateWeight ? Store.stateWeight(Store.get()) : 0;
+          const showBest = best && best.data && best.weight > curW;
+          const bestHtml = showBest ? `
+            <div class="callout callout-warn" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;"><strong>Protected Backup Found:</strong> ${best.summary.masteryCount}C · ${best.summary.marksCount}M · ${best.summary.examsCount}E (saved ${esc(new Date(best.at).toLocaleString("en-IN"))})</span>
+              <button class="btn btn-primary btn-xs" id="btnRestoreBestBackup">Recover Data</button>
+            </div>
+          ` : "";
           const snaps = Store.getSnapshots();
-          if (!snaps.length) return `<div class="muted" style="font-size:12px;">No snapshots yet. Click <strong>Save Snapshot Now</strong> or one is saved automatically before any cloud pull/import.</div>`;
-          return `
+          if (!snaps.length) return bestHtml + `<div class="muted" style="font-size:12px;">No snapshots yet. Click <strong>Save Snapshot Now</strong> or one is saved automatically before any cloud pull/import.</div>`;
+          return bestHtml + `
             <div class="table-wrap">
               <table class="bbs">
                 <thead><tr><th>Saved</th><th>Reason</th><th>Data</th><th></th></tr></thead>
@@ -814,6 +823,16 @@
         }
       };
     });
+    const recBestBtn = document.getElementById("btnRestoreBestBackup");
+    if (recBestBtn) recBestBtn.onclick = () => {
+      const best = Store.getBestBackup();
+      if (best && best.data) {
+        Store.importJSON(JSON.stringify(best.data));
+        toast("Recovered protected backup!");
+        closeModal();
+        render();
+      }
+    };
   }
 
   function openExamModal(existing) {
@@ -1084,7 +1103,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v7</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v8</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -2518,20 +2537,26 @@
         fetch("./data/academic_calendar.json").then((r) => r.json()).catch(() => ({ blocks: [], exams: [] })),
       ]);
       ui.data = { competencies, schedule, pyqs, examPattern, calendar };
+      // Seed official calendar exams SILENTLY (never bumps updatedAt or triggers auto-push!)
       if (calendar && Array.isArray(calendar.exams)) {
         Store.ensureCalendarExams(calendar.exams);
       }
       render();
-      // Silently smart-sync on startup if signed in to Supabase
+      // Smart-sync safely in background (ignores cal_* exams, never overwrites richer cloud data!)
       if (Sync.getConfig().signedIn) {
         Sync.smartSync(Store)
           .then((res) => {
+            if (calendar && Array.isArray(calendar.exams)) {
+              Store.ensureCalendarExams(calendar.exams);
+            }
             if (res === "pulled") {
               render();
               toast("Synced latest data from cloud");
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (err && /Sync paused/i.test(err.message)) toast(err.message);
+          });
       }
     } catch (err) {
       document.getElementById("appRoot").innerHTML = `

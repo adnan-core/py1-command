@@ -266,7 +266,26 @@
     return row;
   }
 
-  /** Timestamp-aware smart sync: newest updated_at wins; empty cloud gets seeded from local. */
+  /** Count REAL user-created items (ignores untouched auto-seeded cal_* exams!). */
+  function dataWeight(st) {
+    if (!st || typeof st !== "object") return 0;
+    const mastery = Object.keys(st.mastery || {}).length;
+    const pyq = Object.keys(st.pyqStatus || {}).length;
+    const marks = (st.marks || []).length;
+    const checks = Object.keys(st.classChecks || {}).length;
+    const logs = (st.studyLog || []).length;
+    const customTodos = (st.customTodos || []).length;
+    const todoDone = Object.values(st.todoDone || {}).reduce((a, d) => a + (d && typeof d === "object" ? Object.keys(d).length : 0), 0);
+    const userExams = (st.exams || []).filter((e) => e && e.source !== "calendar" && !String(e.id || "").startsWith("cal_")).length;
+    const att = st.attendance || {};
+    const hasAtt = ["AN", "PY", "BC"].some((s) => {
+      const a = att[s] || {};
+      return (Number(a.thAtt) || 0) > 0 || (Number(a.thTot) || 0) > 0 || (Number(a.prAtt) || 0) > 0 || (Number(a.prTot) || 0) > 0;
+    }) ? 1 : 0;
+    return mastery + pyq + marks + checks + logs + customTodos + todoDone + userExams + hasAtt;
+  }
+
+  /** Timestamp- & data-safety-aware smart sync: NEVER wipes rich data with blank/seeded state. */
   async function smartSync(store) {
     const token = await ensureToken();
     const userId = cfg.session?.user?.id;
@@ -285,38 +304,53 @@
     const rows = await resp.json();
     const localState = store.get();
     const localTime = Date.parse(localState.updatedAt || "") || 0;
-    const att = localState.attendance || {};
-    const hasAttendance = ["AN", "PY", "BC"].some((s) => {
-      const a = att[s] || {};
-      return (Number(a.thAtt) || 0) > 0 || (Number(a.thTot) || 0) > 0 || (Number(a.prAtt) || 0) > 0 || (Number(a.prTot) || 0) > 0;
-    });
-    const hasTodoDone = Object.values(localState.todoDone || {}).some((day) => day && Object.keys(day).length > 0);
-    const hasLocalData = !!(
-      Object.keys(localState.mastery || {}).length ||
-      Object.keys(localState.pyqStatus || {}).length ||
-      (localState.marks || []).length ||
-      Object.keys(localState.classChecks || {}).length ||
-      (localState.studyLog || []).length ||
-      (localState.exams || []).length ||
-      (localState.customTodos || []).length ||
-      hasTodoDone ||
-      hasAttendance
-    );
+    const localWeight = dataWeight(localState);
 
     if (!rows || !rows.length) {
-      // Seed cloud from local (never wipe local)
+      if (localWeight > 0) {
+        await push(store);
+        return "pushed";
+      }
+      setStatus("synced", "Cloud empty");
+      return "noop";
+    }
+
+    const row = rows[0];
+    const cloudData = row.data || {};
+    const cloudTime = Date.parse(row.updated_at || cloudData.updatedAt || "") || 0;
+    const cloudWeight = dataWeight(cloudData);
+
+    // SAFETY RULE 1: Fresh/blank local device MUST ALWAYS pull non-empty cloud data (never overwrite it!)
+    if (localWeight === 0 && cloudWeight > 0) {
+      store.applyCloudState(cloudData, row.updated_at);
+      cfg.lastSync = new Date().toISOString();
+      saveCfg();
+      status.lastSync = cfg.lastSync;
+      setStatus("synced", "Synced (pulled)");
+      return "pulled";
+    }
+
+    // SAFETY RULE 2: NEVER let a blank/empty cloud row wipe real local data!
+    if (cloudWeight === 0 && localWeight > 0) {
       await push(store);
       return "pushed";
     }
 
-    const row = rows[0];
-    const cloudTime = Date.parse(row.updated_at || row.data?.updatedAt || "") || 0;
+    // SAFETY RULE 3: Block suspicious automatic overwrites when one side lost >50% of data
+    if (cloudWeight >= 5 && localWeight < Math.floor(cloudWeight * 0.5) && localTime > cloudTime) {
+      setStatus("error", "Review needed");
+      throw new Error(`Sync paused to protect your data: cloud has ${cloudWeight} items vs ${localWeight} local. Open Cloud Sync to Pull or Push manually.`);
+    }
+    if (localWeight >= 5 && cloudWeight < Math.floor(localWeight * 0.5) && cloudTime > localTime) {
+      setStatus("error", "Review needed");
+      throw new Error(`Sync paused to protect your data: local has ${localWeight} items vs ${cloudWeight} in cloud. Open Cloud Sync to Push or Pull manually.`);
+    }
 
     if (localTime > cloudTime) {
       await push(store);
       return "pushed";
-    } else if (cloudTime > localTime || (!hasLocalData && row.data)) {
-      store.applyCloudState(row.data, row.updated_at);
+    } else if (cloudTime > localTime) {
+      store.applyCloudState(cloudData, row.updated_at);
       cfg.lastSync = new Date().toISOString();
       saveCfg();
       status.lastSync = cfg.lastSync;
@@ -333,6 +367,8 @@
 
   function schedulePush(store) {
     if (!getConfig().signedIn) return;
+    // Never auto-push a completely blank state from a fresh device!
+    if (dataWeight(store.get()) === 0) return;
     clearTimeout(pushTimer);
     setStatus("syncing", "Pending...");
     pushTimer = setTimeout(() => {
@@ -359,5 +395,6 @@
     pull,
     smartSync,
     schedulePush,
+    dataWeight,
   };
 })(window);
