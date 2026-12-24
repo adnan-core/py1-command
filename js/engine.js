@@ -98,25 +98,72 @@
     return { weeks: w, totalDays, activeDays, totalDone, totalMins, cells, balance, balTotal };
   }
 
-  /** Export official calendar blocks + all manual FA/Viva/Sessional exams as RFC 5545 .ics text. */
-  function buildICS(calendar, exams) {
+  /** Parse timetable strings like "08:00-09:00 AM", "11:00-12:00 PM", "02:00-03:00 PM" into HHMMSS. */
+  function parseTimeSlot(timeStr) {
+    const m = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?\s*[-–—]\s*(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+    if (!m) return null;
+    let h1 = Number(m[1]), m1 = Number(m[2]);
+    const ap1 = (m[3] || "").toUpperCase();
+    let h2 = Number(m[4]), m2 = Number(m[5]);
+    const ap2 = (m[6] || "").toUpperCase();
+
+    const to24 = (h, ap) => {
+      if (ap === "PM" && h < 12) return h + 12;
+      if (ap === "AM" && h === 12) return 0;
+      return h;
+    };
+
+    if (ap1) {
+      h1 = to24(h1, ap1);
+      h2 = to24(h2, ap2 || ap1);
+    } else if (ap2 === "PM") {
+      // Handle "11:00-12:00 PM" (noon) vs "02:00-03:00 PM" (afternoon)
+      if (h2 === 12 && h1 < 12) {
+        h2 = 12;
+      } else {
+        h1 = to24(h1, "PM");
+        h2 = to24(h2, "PM");
+      }
+    } else if (ap2 === "AM") {
+      h1 = to24(h1, "AM");
+      h2 = to24(h2, "AM");
+    }
+
+    const pad = (n) => String(n).padStart(2, "0");
+    return { start: `${pad(h1)}${pad(m1)}00`, end: `${pad(h2)}${pad(m2)}00` };
+  }
+
+  /** Export Batch-filtered timed classes + official calendar blocks + all manual FA/Viva/Sessional exams as RFC 5545 .ics. */
+  function buildICS(calendar, exams, schedule, batch, opts) {
     const pad = (n) => String(n).padStart(2, "0");
     const compactDate = (iso) => String(iso || "").replace(/-/g, "");
     const nextDayCompact = (iso) => compactDate(addDaysISO(iso, 1));
-    const escICS = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+    const escICS = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
     const now = new Date();
     const dtStamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+    const bTag = batch || "B1";
+    const includeCal = !(opts && opts.classesOnly);
 
     const lines = [
       "BEGIN:VCALENDAR",
       "VERSION:2.0",
-      "PRODID:-//PY1 Command//MTMC Batch B1//EN",
+      `PRODID:-//PY1 Command//MTMC Batch ${bTag}//EN`,
       "CALSCALE:GREGORIAN",
-      "X-WR-CALNAME:PY1 Command — Exams & Academic Calendar",
+      `X-WR-CALNAME:PY1 Classes & Exams (Batch ${bTag})`,
+      "X-WR-TIMEZONE:Asia/Kolkata",
+      "BEGIN:VTIMEZONE",
+      "TZID:Asia/Kolkata",
+      "BEGIN:STANDARD",
+      "TZOFFSETFROM:+0530",
+      "TZOFFSETTO:+0530",
+      "TZNAME:IST",
+      "DTSTART:19700101T000000",
+      "END:STANDARD",
+      "END:VTIMEZONE",
     ];
 
     const seen = new Set();
-    const addEvent = (uid, summary, dtStart, dtEndExclusive, desc, withAlarm) => {
+    const addAllDay = (uid, summary, dtStart, dtEndExclusive, desc, withAlarm) => {
       if (!dtStart || seen.has(uid)) return;
       seen.add(uid);
       lines.push("BEGIN:VEVENT");
@@ -136,21 +183,76 @@
       lines.push("END:VEVENT");
     };
 
-    ((calendar && calendar.blocks) || []).forEach((b) => {
-      if (!b.from || !b.to) return;
-      addEvent(
-        `cal_${b.id || b.from}`,
-        `[MTMC] ${b.label}`,
-        compactDate(b.from),
-        nextDayCompact(b.to),
-        b.note || b.duration || "",
-        b.kind === "EXAM" || b.kind === "VACATION"
-      );
+    const addTimed = (uid, summary, isoDate, slot, desc, alarmMins) => {
+      if (!isoDate || !slot || seen.has(uid)) return;
+      seen.add(uid);
+      const d = compactDate(isoDate);
+      lines.push("BEGIN:VEVENT");
+      lines.push(`UID:${uid}@py1-command`);
+      lines.push(`DTSTAMP:${dtStamp}`);
+      lines.push(`DTSTART;TZID=Asia/Kolkata:${d}T${slot.start}`);
+      lines.push(`DTEND;TZID=Asia/Kolkata:${d}T${slot.end}`);
+      lines.push(`SUMMARY:${escICS(summary)}`);
+      if (desc) lines.push(`DESCRIPTION:${escICS(desc)}`);
+      if (alarmMins > 0) {
+        lines.push("BEGIN:VALARM");
+        lines.push(`TRIGGER:-PT${alarmMins}M`);
+        lines.push("ACTION:DISPLAY");
+        lines.push(`DESCRIPTION:${escICS(summary)}`);
+        lines.push("END:VALARM");
+      }
+      lines.push("END:VEVENT");
+    };
+
+    // 1. Timed daily classes filtered for the user's Batch (B1)
+    let classCount = 0;
+    (schedule || []).forEach((day) => {
+      if (!day || !Array.isArray(day.sessions)) return;
+      day.sessions.forEach((s, idx) => {
+        if (!s || s.type === "HOLIDAY") return;
+        const rawTxt = String(s.raw || "").trim();
+        if (!rawTxt || /^(HOLIDAY|VACATION|THIRD SATURDAY|SECOND SATURDAY|SUNDAY)$/i.test(rawTxt)) return;
+        const bt = extractBatchText(rawTxt, bTag);
+        if (bTag !== "ALL" && bt.isMerged && !bt.filtered) return;
+        const slot = parseTimeSlot(s.time);
+        if (!slot) return;
+        const codes = bt.filtered ? parseCodesFromText(bt.text) : (s.codes || []);
+        const shortText = bt.text.length > 72 ? bt.text.slice(0, 69) + "..." : bt.text;
+        const subjPrefix = s.subject && s.subject !== "OTHER" ? `[${s.subject} ${s.type}] ` : "";
+        const descParts = [bt.text];
+        if (codes.length) descParts.push(`CBME: ${codes.join(", ")}`);
+        descParts.push(`MTMC Batch ${bTag}`);
+        addTimed(
+          `cls_${day.date}_${idx}_${slot.start}`,
+          `${subjPrefix}${shortText}`,
+          day.date,
+          slot,
+          descParts.join("\n"),
+          s.type === "EXAM" ? 30 : 10
+        );
+        classCount++;
+      });
     });
 
+    // 2. Official Academic Calendar blocks (vacations, blocks, study holidays)
+    if (includeCal) {
+      ((calendar && calendar.blocks) || []).forEach((b) => {
+        if (!b.from || !b.to) return;
+        addAllDay(
+          `cal_${b.id || b.from}`,
+          `[MTMC] ${b.label}`,
+          compactDate(b.from),
+          nextDayCompact(b.to),
+          b.note || b.duration || "",
+          b.kind === "EXAM" || b.kind === "VACATION"
+        );
+      });
+    }
+
+    // 3. All exams (official Sessionals + manual FA/Viva/PCTs) with 1-day-before reminder
     (exams || []).forEach((ex) => {
       if (!ex.date) return;
-      addEvent(
+      addAllDay(
         `ex_${ex.id || ex.date}`,
         `[${ex.subject || "PY1"} ${ex.type || "Exam"}] ${ex.name}`,
         compactDate(ex.date),
@@ -161,7 +263,7 @@
     });
 
     lines.push("END:VCALENDAR");
-    return lines.join("\r\n");
+    return { text: lines.join("\r\n"), classCount, eventCount: seen.size };
   }
 
   function daysBetween(isoA, isoB) {

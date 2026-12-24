@@ -127,16 +127,20 @@
     document.getElementById("modalHost").innerHTML = "";
   }
 
-  function downloadICS() {
-    const ics = Engine.buildICS(ui.data.calendar, Store.get().exams);
-    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  function downloadICS(classesOnly) {
+    const st = Store.get();
+    const batch = st.profile.batch || "B1";
+    const res = Engine.buildICS(ui.data.calendar, st.exams, ui.data.schedule, batch, { classesOnly: !!classesOnly });
+    const blob = new Blob([res.text], { type: "text/calendar;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `py1-command-calendar-${Store.todayISO()}.ics`;
+    a.download = classesOnly
+      ? `py1-classes-batch-${batch}-${Store.todayISO()}.ics`
+      : `py1-full-calendar-batch-${batch}-${Store.todayISO()}.ics`;
     a.click();
     URL.revokeObjectURL(url);
-    toast("Exported .ics calendar with exam reminders");
+    toast(`Exported ${res.classCount} Batch ${batch} classes (${res.eventCount} total events)`);
   }
 
   function openPyqTimerModal(subj, chapter, topicObj, key, defaultMins) {
@@ -799,7 +803,7 @@
       openSettingsModal();
     };
     const icsSetBtn = document.getElementById("btnExportIcsSet");
-    if (icsSetBtn) icsSetBtn.onclick = downloadICS;
+    if (icsSetBtn) icsSetBtn.onclick = () => downloadICS(false);
     document.querySelectorAll("[data-restore-snap]").forEach((btn) => {
       btn.onclick = () => {
         if (confirm("Restore this snapshot? Your current state will also be saved as a rollback snapshot first.")) {
@@ -1080,7 +1084,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v6</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v7</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1447,10 +1451,13 @@
           <h1 class="page-title">MTMC Class Schedule (Oct – Dec 2026)</h1>
           <p class="page-sub">Auto-filtered for <span class="badge badge-accent">Batch ${esc(batch)}</span> · Click any CBME code chip to study/rate it before class.</p>
         </div>
-        <div class="seg-group">
-          <button class="seg-btn ${ui.schedWindow === "UPCOMING" ? "active" : ""}" data-sw="UPCOMING">Today &amp; Upcoming</button>
-          <button class="seg-btn ${ui.schedWindow === "PAST" ? "active" : ""}" data-sw="PAST">Past Classes</button>
-          <button class="seg-btn ${ui.schedWindow === "ALL" ? "active" : ""}" data-sw="ALL">All</button>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" id="schedExportIcsBtn">Export Classes .ics</button>
+          <div class="seg-group">
+            <button class="seg-btn ${ui.schedWindow === "UPCOMING" ? "active" : ""}" data-sw="UPCOMING">Today &amp; Upcoming</button>
+            <button class="seg-btn ${ui.schedWindow === "PAST" ? "active" : ""}" data-sw="PAST">Past Classes</button>
+            <button class="seg-btn ${ui.schedWindow === "ALL" ? "active" : ""}" data-sw="ALL">All</button>
+          </div>
         </div>
       </div>
 
@@ -1840,7 +1847,7 @@
               <div class="muted mono" style="font-size:10.5px;">${esc(cal.source || "MTMC Jamshedpur")}</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-primary" id="calExportIcsBtn">Export .ics</button>
+              <button class="btn btn-sm btn-primary" id="calExportIcsBtn">Export Full .ics</button>
               <span class="badge badge-accent">REF ${esc(ev.refDate)}</span>
             </div>
           </div>
@@ -2238,7 +2245,9 @@
     const dOpenCal = document.getElementById("dashOpenCalBtn");
     if (dOpenCal) dOpenCal.onclick = () => { ui.examSub = "CALENDAR"; setTab("exam"); };
     const calIcsBtn = document.getElementById("calExportIcsBtn");
-    if (calIcsBtn) calIcsBtn.onclick = downloadICS;
+    if (calIcsBtn) calIcsBtn.onclick = () => downloadICS(false);
+    const schedIcsBtn = document.getElementById("schedExportIcsBtn");
+    if (schedIcsBtn) schedIcsBtn.onclick = () => downloadICS(true);
 
     document.querySelectorAll("[data-bump-comp]").forEach((btn) => {
       btn.onclick = () => {
