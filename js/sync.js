@@ -5,6 +5,8 @@
 (function (global) {
   const CFG_KEY = "py1_supabase_cfg_v1";
   const TABLE = "py1_state";
+  const DEFAULT_URL = "https://ugpmrwxhcpeyciqfcipp.supabase.co";
+  const DEFAULT_ANON_KEY = "sb_publishable_5RzwDyl_9Ig2xibSeQy7zg_NhQ9MFup";
 
   let status = { state: "local", msg: "Local only", lastSync: "" };
   let pushTimer = null;
@@ -13,16 +15,16 @@
   function loadCfg() {
     try {
       const raw = localStorage.getItem(CFG_KEY);
-      if (!raw) return { url: "", anonKey: "", session: null, lastSync: "" };
+      if (!raw) return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, session: null, lastSync: "" };
       const c = JSON.parse(raw);
       return {
-        url: String(c.url || "").trim().replace(/\/+$/, ""),
-        anonKey: String(c.anonKey || "").trim(),
+        url: String(c.url || DEFAULT_URL || "").trim().replace(/\/+$/, ""),
+        anonKey: String(c.anonKey || DEFAULT_ANON_KEY || "").trim(),
         session: c.session || null,
         lastSync: c.lastSync || "",
       };
     } catch (_) {
-      return { url: "", anonKey: "", session: null, lastSync: "" };
+      return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, session: null, lastSync: "" };
     }
   }
 
@@ -77,7 +79,10 @@
       "Content-Type": "application/json",
       "apikey": cfg.anonKey,
     };
-    if (bearer) h["Authorization"] = `Bearer ${bearer}`;
+    // Only attach Authorization header for real JWTs (not sb_publishable_ keys)
+    if (bearer && bearer.split(".").length === 3) {
+      h["Authorization"] = `Bearer ${bearer}`;
+    }
     return h;
   }
 
@@ -93,7 +98,7 @@
 
     const resp = await fetch(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
       method: "POST",
-      headers: baseHeaders(cfg.anonKey),
+      headers: baseHeaders(null),
       body: JSON.stringify({ refresh_token: cfg.session.refresh_token }),
     });
     const data = await resp.json().catch(() => ({}));
@@ -117,7 +122,7 @@
     if (!cfg.url || !cfg.anonKey) throw new Error("Enter Supabase Project URL and Anon Key first");
     const resp = await fetch(`${cfg.url}/auth/v1/signup`, {
       method: "POST",
-      headers: baseHeaders(cfg.anonKey),
+      headers: baseHeaders(null),
       body: JSON.stringify({ email: email.trim(), password }),
     });
     const data = await resp.json().catch(() => ({}));
@@ -141,7 +146,7 @@
     if (!cfg.url || !cfg.anonKey) throw new Error("Enter Supabase Project URL and Anon Key first");
     const resp = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
       method: "POST",
-      headers: baseHeaders(cfg.anonKey),
+      headers: baseHeaders(null),
       body: JSON.stringify({ email: email.trim(), password }),
     });
     const data = await resp.json().catch(() => ({}));
