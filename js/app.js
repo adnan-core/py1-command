@@ -38,6 +38,7 @@
     marksSubj: "ALL",
     // Daily to-do UI
     showDoneToday: true,
+    showCoach: false,
   };
 
   function restoreSearchFocus(id, start, end) {
@@ -106,7 +107,7 @@
         <div class="modal" role="dialog" aria-modal="true">
           <div class="modal-head">
             <h3 class="modal-title">${esc(title)}</h3>
-            <button class="btn btn-xs" id="modalCloseBtn" aria-label="Close">X</button>
+            <button class="btn btn-xs" id="modalCloseBtn" aria-label="Close" style="padding:3px 5px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
           </div>
           <div class="modal-body">${bodyHtml}</div>
           ${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ""}
@@ -1058,24 +1059,37 @@
     const totalHot = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotTotal, 0);
     const totalHotDone = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotDone, 0);
 
+    const hr = new Date().getHours();
+    const greet = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+    const pctDone = ev.todoSummary.pct;
+    const paceLine = ev.todoSummary.total === 0
+      ? "Add a task or exam to start your day"
+      : pctDone === 100
+        ? "All done for today — great work!"
+        : pctDone >= 50
+          ? "Over halfway — keep going!"
+          : ev.todoSummary.doneCount > 0
+            ? "Solid start — next one up!"
+            : "Start from #1 and check off as you finish";
+    const phaseNote = ev.calendarStatus?.active
+      ? `${ev.calendarStatus.active.label}${ev.calendarStatus.next ? ` · ${ev.calendarStatus.next.label} in ${ev.calendarStatus.next.daysUntil}d` : ""}`
+      : `Batch ${ev.batch} · Goal: 1 week ahead`;
+
     return `
       <div class="page-head">
         <div>
-          <h1 class="page-title">${esc(st.profile.name)}'s Phase I Command Center</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v5</span></p>
-          ${ev.calendarStatus?.active || ev.calendarStatus?.next ? `
-            <div class="row-meta" style="margin-top:6px;">
-              ${ev.calendarStatus.active ? `<span class="badge ${ev.calendarStatus.active.kind === "EXAM" ? "badge-danger" : ev.calendarStatus.active.kind === "VACATION" || ev.calendarStatus.active.kind === "STUDY_HOLIDAY" ? "badge-warn" : "badge-accent"}">NOW: ${esc(ev.calendarStatus.active.label)}</span>` : ""}
-              ${ev.calendarStatus.next ? `<span class="badge">NEXT: ${esc(ev.calendarStatus.next.label)} IN ${ev.calendarStatus.next.daysUntil}D (${esc(ev.calendarStatus.next.from)})</span>` : ""}
-              <button class="btn btn-xs" id="dashOpenSprintBtn">Battle Plan</button>
-              <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
-              <button class="btn btn-xs" id="dashOpenCalBtn">Calendar</button>
-            </div>
-          ` : ""}
+          <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
+          <h1 class="page-title">${esc(phaseNote)}</h1>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v6</span></p>
+          <div class="row-meta" style="margin-top:7px;">
+            <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
+            <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
+            <button class="btn btn-xs" id="dashOpenCalBtn">Calendar</button>
+          </div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm" id="dashLogStudy">+ Study Log</button>
-          <button class="btn btn-primary btn-sm" id="dashLogMarks">+ Log Exam Marks</button>
+          <button class="btn btn-primary btn-sm" id="dashLogMarks">+ Log Marks</button>
         </div>
       </div>
 
@@ -1118,22 +1132,22 @@
             ${Engine.SUBJECTS.map((s) => {
               const ss = ev.subjectStats[s];
               return `
-                <div class="card card-tight" style="background:var(--surface-2);">
+                <div class="subj-card ${s.toLowerCase()}" data-jump-subj-cbme="${s}" title="Open ${ss.name} competencies">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
                     <div style="display:flex;align-items:center;gap:6px;">
                       <span class="subj-sq ${s.toLowerCase()}">${s}</span>
                       <div>
                         <div class="fw-700" style="font-size:12.5px;">${ss.name}</div>
-                        <div class="mono muted" style="font-size:10px;">${ss.marks.pct !== null ? `Marks ${Math.round(ss.marks.pct)}%` : "No marks yet"}</div>
+                        <div class="mono muted" style="font-size:10px;">${ss.marks.pct !== null ? `Marks ${Math.round(ss.marks.pct)}%` : "Tap to track"}</div>
                       </div>
                     </div>
                     <span class="mono fw-700" style="font-size:16px;">${Math.round(ss.readiness)}</span>
                   </div>
                   <div class="bar"><div class="bar-fill ${s.toLowerCase()}" style="width:${ss.readiness}%"></div></div>
                   <div class="mono muted" style="font-size:10px;margin-top:6px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;">
-                    <span>CBME ${ss.studiedPlus}/${ss.compTotal}</span>
-                    <span>HOT ${ss.hotDone}/${ss.hotTotal}</span>
-                    <span>Gap ${ss.backlogCount}</span>
+                    <span>${ss.studiedPlus}/${ss.compTotal} read</span>
+                    <span>${ss.hotDone}/${ss.hotTotal} HOT</span>
+                    <span>${ss.backlogCount} gap</span>
                   </div>
                 </div>
               `;
@@ -1143,8 +1157,16 @@
       </div>
 
       ${ev.advice.length ? `
-        <div class="list-stack" style="margin-bottom:12px;">
-          ${ev.advice.map((a) => `<div class="callout ${a.cls}">${esc(a.text)}</div>`).join("")}
+        <div style="margin-bottom:12px;">
+          <button class="coach-toggle" id="toggleCoachBtn">
+            <span><span class="dot ${ev.advice.some((a) => a.cls === "callout-danger") ? "dot-danger" : "dot-warn"}" style="margin-right:6px;"></span>Study Insights &amp; Alerts (${ev.advice.length})</span>
+            <span class="mono muted" style="font-size:10.5px;">${ui.showCoach ? "HIDE" : "SHOW"}</span>
+          </button>
+          ${ui.showCoach ? `
+            <div class="list-stack" style="margin-top:6px;">
+              ${ev.advice.map((a) => `<div class="callout ${a.cls}">${esc(a.text)}</div>`).join("")}
+            </div>
+          ` : ""}
         </div>
       ` : ""}
 
@@ -1179,15 +1201,15 @@
       `}
 
       <div class="grid grid-asym">
-        <div class="card">
+        <div class="card todo-card">
           <div class="card-head" style="align-items:flex-start;">
             <div>
-              <h2 class="card-title"><span class="dot ${ev.nextExam && ev.nextExam.daysLeft <= 3 ? "dot-danger" : ev.isVacation ? "dot-warn" : "dot-ok"} dot-pulse"></span> Today's Priority To-Do (${esc(ev.refDate)})</h2>
+              <h2 class="card-title"><span class="dot ${ev.nextExam && ev.nextExam.daysLeft <= 3 ? "dot-danger" : ev.isVacation ? "dot-warn" : "dot-ok"} dot-pulse"></span> Today's Study Desk (${esc(fmtDateShort(ev.refDate))})</h2>
               <div class="row-meta" style="margin-top:4px;">
-                <span class="badge ${ev.isVacation ? "badge-warn" : "badge-accent"}">${ev.isVacation ? "VACATION CATCH-UP" : "CLASS PACE"}</span>
-                <span class="badge badge-ok">${ev.todoSummary.doneCount}/${ev.todoSummary.total} DONE</span>
-                ${ev.todoSummary.streakDays > 0 ? `<span class="badge">STREAK ${ev.todoSummary.streakDays}D</span>` : ""}
-                ${ev.todoSummary.overflowCount > 0 ? `<span class="badge badge-cold">+${ev.todoSummary.overflowCount} QUEUED</span>` : ""}
+                <span class="badge ${ev.isVacation ? "badge-warn" : "badge-accent"}">${ev.isVacation ? "Vacation" : "Class Pace"}</span>
+                <span class="badge badge-ok">${ev.todoSummary.doneCount}/${ev.todoSummary.total} done</span>
+                ${ev.todoSummary.streakDays > 0 ? `<span class="badge">${ev.todoSummary.streakDays}d streak</span>` : ""}
+                <span class="muted" style="font-size:11px;">${esc(paceLine)}</span>
               </div>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:flex-end;">
@@ -2238,6 +2260,17 @@
     });
     const tDoneBtn = document.getElementById("toggleDoneTodayBtn");
     if (tDoneBtn) tDoneBtn.onclick = () => { ui.showDoneToday = !ui.showDoneToday; render(); };
+    const tCoachBtn = document.getElementById("toggleCoachBtn");
+    if (tCoachBtn) tCoachBtn.onclick = () => { ui.showCoach = !ui.showCoach; render(); };
+    document.querySelectorAll("[data-jump-subj-cbme]").forEach((card) => {
+      card.onclick = () => {
+        ui.compSubj = card.getAttribute("data-jump-subj-cbme");
+        ui.compTopic = "ALL";
+        ui.compMode = "ALL";
+        ui.compLimit = 60;
+        setTab("competencies");
+      };
+    });
 
     document.querySelectorAll("[data-vm]").forEach((btn) => {
       btn.onclick = () => {

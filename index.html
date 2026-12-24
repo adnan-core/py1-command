@@ -10,17 +10,17 @@
   <meta name="apple-mobile-web-app-title" content="PY1 Command">
   <meta name="description" content="Personal MBBS Phase I (Batch B1) Study Command Center — MTMC Jamshedpur · NMC CBME 2024 + Class Schedule + KMC/MAHE Exam Intelligence + Adaptive Readiness Tracker">
   <title>PY1 Command — MBBS Phase I Study Tracker (Batch B1)</title>
-  <link rel="manifest" href="./manifest.webmanifest?v=20261224-5">
+  <link rel="manifest" href="./manifest.webmanifest?v=20261224-6">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./icons/icon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="./css/styles.css?v=20261224-5">
+  <link rel="stylesheet" href="./css/styles.css?v=20261224-6">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand" id="brandHome" title="PY1 Command Home">
-        <span class="brand-mark">PY1</span>
+        <span class="brand-mark">PY1<span class="brand-tri"><i></i><i></i><i></i></span></span>
         <span>
           PY1 COMMAND
           <span class="brand-sub">MTMC · BATCH B1 · CBME 2024</span>
@@ -54,20 +54,35 @@
 
   <nav class="bottom-nav" aria-label="Mobile navigation">
     <div class="bottom-nav-inner">
-      <button class="bnav-btn active" data-tab="dashboard"><span class="ico">[#]</span><span>Home</span></button>
-      <button class="bnav-btn" data-tab="schedule"><span class="ico">[T]</span><span>Class</span></button>
-      <button class="bnav-btn" data-tab="competencies"><span class="ico">[C]</span><span>CBME</span></button>
-      <button class="bnav-btn" data-tab="exam"><span class="ico">[Q]</span><span>PYQs</span></button>
-      <button class="bnav-btn" data-tab="marks"><span class="ico">[%]</span><span>Marks</span></button>
+      <button class="bnav-btn active" data-tab="dashboard">
+        <svg class="bico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg>
+        <span>Home</span>
+      </button>
+      <button class="bnav-btn" data-tab="schedule">
+        <svg class="bico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="4" width="18" height="17"/><path d="M8 2v4M16 2v4M3 9h18"/></svg>
+        <span>Class</span>
+      </button>
+      <button class="bnav-btn" data-tab="competencies">
+        <svg class="bico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+        <span>CBME</span>
+      </button>
+      <button class="bnav-btn" data-tab="exam">
+        <svg class="bico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M12 3l2.2 5.2L19.5 9l-4 3.8 1 5.4L12 15.6 7.5 18.2l1-5.4L4.5 9l5.3-.8z"/></svg>
+        <span>Exams</span>
+      </button>
+      <button class="bnav-btn" data-tab="marks">
+        <svg class="bico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        <span>Marks</span>
+      </button>
     </div>
   </nav>
 
   <div id="modalHost"></div>
   <div id="toastHost"></div>
 
-  <script src="./js/store.js?v=20261224-5"></script>
-  <script src="./js/sync.js?v=20261224-5"></script>
-  <script src="./js/engine.js?v=20261224-5"></script>
-  <script src="./js/app.js?v=20261224-5"></script>
+  <script src="./js/store.js?v=20261224-6"></script>
+  <script src="./js/sync.js?v=20261224-6"></script>
+  <script src="./js/engine.js?v=20261224-6"></script>
+  <script src="./js/app.js?v=20261224-6"></script>
 </body>
 </html>
