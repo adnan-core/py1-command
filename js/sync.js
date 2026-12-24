@@ -15,16 +15,18 @@
   function loadCfg() {
     try {
       const raw = localStorage.getItem(CFG_KEY);
-      if (!raw) return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, session: null, lastSync: "" };
+      if (!raw) return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, customCreds: false, session: null, lastSync: "" };
       const c = JSON.parse(raw);
+      const custom = !!c.customCreds;
       return {
-        url: String(c.url || DEFAULT_URL || "").trim().replace(/\/+$/, ""),
-        anonKey: String(c.anonKey || DEFAULT_ANON_KEY || "").trim(),
+        url: String(custom ? (c.url ?? "") : (c.url || DEFAULT_URL || "")).trim().replace(/\/+$/, ""),
+        anonKey: String(custom ? (c.anonKey ?? "") : (c.anonKey || DEFAULT_ANON_KEY || "")).trim(),
+        customCreds: custom,
         session: c.session || null,
         lastSync: c.lastSync || "",
       };
     } catch (_) {
-      return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, session: null, lastSync: "" };
+      return { url: DEFAULT_URL, anonKey: DEFAULT_ANON_KEY, customCreds: false, session: null, lastSync: "" };
     }
   }
 
@@ -83,6 +85,7 @@
   function setCredentials(url, anonKey) {
     cfg.url = String(url || "").trim().replace(/\/+$/, "");
     cfg.anonKey = String(anonKey || "").trim();
+    cfg.customCreds = true;
     saveCfg();
     if (!cfg.url || !cfg.anonKey) {
       cfg.session = null;
@@ -282,16 +285,26 @@
     const rows = await resp.json();
     const localState = store.get();
     const localTime = Date.parse(localState.updatedAt || "") || 0;
+    const att = localState.attendance || {};
+    const hasAttendance = ["AN", "PY", "BC"].some((s) => {
+      const a = att[s] || {};
+      return (Number(a.thAtt) || 0) > 0 || (Number(a.thTot) || 0) > 0 || (Number(a.prAtt) || 0) > 0 || (Number(a.prTot) || 0) > 0;
+    });
+    const hasTodoDone = Object.values(localState.todoDone || {}).some((day) => day && Object.keys(day).length > 0);
     const hasLocalData = !!(
       Object.keys(localState.mastery || {}).length ||
       Object.keys(localState.pyqStatus || {}).length ||
       (localState.marks || []).length ||
       Object.keys(localState.classChecks || {}).length ||
-      (localState.studyLog || []).length
+      (localState.studyLog || []).length ||
+      (localState.exams || []).length ||
+      (localState.customTodos || []).length ||
+      hasTodoDone ||
+      hasAttendance
     );
 
     if (!rows || !rows.length) {
-      // Seed cloud from local
+      // Seed cloud from local (never wipe local)
       await push(store);
       return "pushed";
     }
@@ -299,16 +312,16 @@
     const row = rows[0];
     const cloudTime = Date.parse(row.updated_at || row.data?.updatedAt || "") || 0;
 
-    if (cloudTime > localTime || (!hasLocalData && row.data)) {
+    if (localTime > cloudTime) {
+      await push(store);
+      return "pushed";
+    } else if (cloudTime > localTime || (!hasLocalData && row.data)) {
       store.applyCloudState(row.data, row.updated_at);
       cfg.lastSync = new Date().toISOString();
       saveCfg();
       status.lastSync = cfg.lastSync;
       setStatus("synced", "Synced (pulled)");
       return "pulled";
-    } else if (localTime > cloudTime) {
-      await push(store);
-      return "pushed";
     } else {
       cfg.lastSync = new Date().toISOString();
       saveCfg();

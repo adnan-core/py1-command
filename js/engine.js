@@ -480,101 +480,226 @@
       .filter((t) => t.avg < 70)
       .sort((a, b) => a.avg - b.avg);
 
-    // 3. Build "What to Study Next" Action Queue
-    const queue = [];
+    // 3. Build Ever-Recalculating Priority To-Do Engine
+    const aheadDays = Math.max(1, Math.min(21, Number(state.profile.aheadDays) || 7));
+    const dailyCap = Math.max(4, Math.min(25, Number(state.profile.dailyCap) || 10));
 
-    // 3.0 Upcoming exam analyses (highest urgency when exam <= 21 days away!)
-    const examAnalyses = (state.exams || [])
-      .map((ex) => analyzeExam(ex, data, state, refDate, schedIdx, subjectStats))
-      .sort((a, b) => a.daysLeft - b.daysLeft);
-    const nextExam = examAnalyses.find((ea) => ea.daysLeft >= 0) || null;
-
-    examAnalyses
-      .filter((ea) => ea.daysLeft >= 0 && ea.daysLeft <= 21 && (ea.coreGaps.length || ea.mustReadPyqs.length))
-      .slice(0, 2)
-      .forEach((ea) => {
-        if (ea.mustReadPyqs[0]) {
-          const top = ea.mustReadPyqs[0];
-          queue.push({
-            id: `ex_pyq_${ea.exam.id}_${top.key}`,
-            priority: 112 - Math.min(20, ea.daysLeft),
-            kind: `EXAM IN ${ea.daysLeft}D · ${top.topic.tier} ${top.topic.count}×`,
-            kindCls: ea.daysLeft <= 5 ? "badge-danger" : "badge-hot",
-            subject: ea.exam.subject,
-            title: `${ea.exam.name}: ${top.topic.topic}`,
-            reason: `Readiness ${Math.round(ea.readiness)}% (est. ${ea.estBand}). Target ${ea.compsPerDay} CBME + ${ea.hotPerDay} HOT PYQ/day.`,
-            actionTab: "exam",
-            actionLabel: "Practice PYQ",
-            pyqSubj: ea.exam.subject,
-            pyqQuery: top.topic.topic,
-          });
-        }
-        if (ea.coreGaps[0]) {
-          const cg = ea.coreGaps[0].comp;
-          queue.push({
-            id: `ex_comp_${ea.exam.id}_${cg.code}`,
-            priority: 108 - Math.min(20, ea.daysLeft),
-            kind: `EXAM IN ${ea.daysLeft}D · ${cg.core ? "CORE" : "GAP"}`,
-            kindCls: "badge-warn",
-            subject: ea.exam.subject,
-            title: `${ea.exam.name}: ${cg.code} · ${cg.topicTitle}`,
-            reason: `${cg.description.slice(0, 105)}${cg.description.length > 105 ? "…" : ""}`,
-            actionTab: "competencies",
-            actionLabel: "Read Now",
-            targetCode: cg.code,
-          });
-        }
-      });
-
-    // 3a. Weak tags from actual logged marks (highest real signal!)
-    weakTags.slice(0, 4).forEach((wt) => {
-      queue.push({
-        id: `wt_${wt.subject}_${wt.tag}`,
-        priority: 100 + (70 - wt.avg),
-        kind: "WEAK MARKS",
-        kindCls: "badge-danger",
-        subject: wt.subject,
-        title: `Fix weak area: ${wt.tag}`,
-        reason: `Averaged ${wt.avg}% across ${wt.count} logged assessment${wt.count > 1 ? "s" : ""}. Review Core CBME + practice related LAQ/SAQs.`,
-        actionTab: "marks",
-        actionLabel: "Open Marks",
-        filterText: wt.tag,
-      });
-    });
-
-    // 3b. Upcoming classes (next 7 days from refDate) — stay AHEAD of class!
+    // Gather upcoming classes within aheadDays (1 week ahead by default)
     const upcomingSessions = [];
+    const classesNext3d = [];
     data.schedule.forEach((day) => {
       const d = daysBetween(refDate, day.date);
-      if (d >= 0 && d <= 7) {
+      if (d >= 0 && d <= aheadDays) {
         day.sessions.forEach((s) => {
           if (s.type === "HOLIDAY" || s.subject === "OTHER") return;
           const bt = extractBatchText(s.raw, batch);
           if (bt.isMerged && !bt.filtered) return;
           const codes = bt.filtered ? parseCodesFromText(bt.text) : (s.codes || []);
           const unprepped = codes.filter((c) => ((state.mastery[c]?.level) || 0) === 0);
-          upcomingSessions.push({ date: day.date, delta: d, time: s.time, subject: s.subject, type: s.type, text: bt.text, codes, unprepped });
+          const item = { date: day.date, delta: d, time: s.time, subject: s.subject, type: s.type, text: bt.text, codes, unprepped };
+          upcomingSessions.push(item);
+          if (d <= 3) classesNext3d.push(item);
         });
       }
     });
-    upcomingSessions
-      .filter((u) => u.codes.length > 0 && u.unprepped.length > 0)
-      .slice(0, 4)
-      .forEach((u) => {
-        const when = u.delta === 0 ? "TODAY" : u.delta === 1 ? "TOMORROW" : `IN ${u.delta}D`;
-        queue.push({
-          id: `pre_${u.date}_${u.time}_${u.subject}`,
-          priority: 92 - u.delta * 4,
-          kind: `PRE-READ · ${when}`,
-          kindCls: "badge-accent",
-          subject: u.subject,
-          title: u.text.slice(0, 88),
-          reason: `Upcoming ${u.type} on ${u.date} (${u.time}). Pre-read ${u.unprepped.slice(0, 4).join(", ")} to walk into class ahead.`,
-          actionTab: "competencies",
-          actionLabel: "Pre-Read",
-          targetCode: u.unprepped[0],
+
+    // Vacation catch-up mode: manual "on" / "off" or auto when no classes scheduled in next 3 days
+    const vmPref = state.profile.vacationMode || "auto";
+    const isVacation = vmPref === "on" || (vmPref === "auto" && classesNext3d.length === 0);
+    const vacBoost = isVacation ? 10 : 0;
+
+    // 1-Week Ahead Target Radar (real scheduled classes if available, else projected next syllabus per subject)
+    const aheadCodeSet = new Set();
+    let aheadSource = "schedule";
+    upcomingSessions.forEach((u) => (u.codes || []).forEach((c) => aheadCodeSet.add(c)));
+
+    const aheadItems = [];
+    if (aheadCodeSet.size > 0) {
+      aheadCodeSet.forEach((code) => {
+        const comp = comps.find((c) => c.code === code);
+        if (!comp) return;
+        const lv = (state.mastery[code]?.level) || 0;
+        const sess = upcomingSessions.find((u) => (u.codes || []).includes(code));
+        aheadItems.push({ comp, level: lv, date: sess?.date || "", delta: sess?.delta ?? 7, source: "schedule" });
+      });
+      aheadItems.sort((a, b) => a.delta - b.delta || (b.comp.core ? 1 : 0) - (a.comp.core ? 1 : 0));
+    } else {
+      // Vacation / end-of-PDF projection: next sequential competencies after the latest taught item per subject
+      aheadSource = "projected";
+      SUBJECTS.forEach((subj) => {
+        const sComps = comps.filter((c) => c.subject === subj);
+        let maxTaughtIdx = -1;
+        sComps.forEach((c, i) => {
+          const si = schedIdx.map[c.code];
+          if (si && (si.status === "taught" || si.status === "today") && i > maxTaughtIdx) {
+            maxTaughtIdx = i;
+          }
+        });
+        const quota = subj === "AN" ? 5 : subj === "PY" ? 4 : 3; // ~1 week of lectures
+        const after = sComps.slice(maxTaughtIdx + 1);
+        const picks = after.filter((c) => ((state.mastery[c.code]?.level) || 0) < 2).slice(0, quota);
+        const finalPicks = picks.length ? picks : after.slice(0, quota);
+        finalPicks.forEach((comp) => {
+          aheadItems.push({ comp, level: (state.mastery[comp.code]?.level) || 0, date: "", delta: 7, source: "projected" });
         });
       });
+    }
+
+    const aheadTotal = aheadItems.length;
+    const aheadPrepped = aheadItems.filter((x) => x.level >= 1).length;
+    const aheadStudied = aheadItems.filter((x) => x.level >= 2).length;
+    const aheadPct = aheadTotal > 0 ? Math.round((aheadPrepped / aheadTotal) * 100) : 0;
+    const aheadRadar = {
+      aheadDays,
+      source: aheadSource,
+      total: aheadTotal,
+      prepped: aheadPrepped,
+      studied: aheadStudied,
+      pct: aheadPct,
+      status: aheadTotal === 0 ? "CLEAR" : aheadPct >= 85 ? "AHEAD 1W" : aheadPct >= 45 ? "BUILDING" : "BEHIND",
+      statusCls: aheadTotal === 0 || aheadPct >= 85 ? "badge-ok" : aheadPct >= 45 ? "badge-accent" : "badge-warn",
+      items: aheadItems.slice(0, 12),
+    };
+
+    const queue = [];
+
+    // 3.0 Upcoming exam analyses (exponential urgency so an exam tomorrow jumps to #1 immediately!)
+    const examAnalyses = (state.exams || [])
+      .map((ex) => analyzeExam(ex, data, state, refDate, schedIdx, subjectStats))
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+    const nextExam = examAnalyses.find((ea) => ea.daysLeft >= 0) || null;
+
+    function examUrgencyBase(daysLeft) {
+      if (daysLeft <= 1) return 162; // Today or tomorrow -> overrides everything!
+      if (daysLeft <= 3) return 138;
+      if (daysLeft <= 7) return 118;
+      if (daysLeft <= 14) return 99;
+      if (daysLeft <= 21) return 85;
+      return 70;
+    }
+
+    examAnalyses
+      .filter((ea) => ea.daysLeft >= 0 && ea.daysLeft <= 45 && (ea.coreGaps.length || ea.mustReadPyqs.length))
+      .slice(0, 3)
+      .forEach((ea) => {
+        const base = examUrgencyBase(ea.daysLeft);
+        const dayTag = ea.daysLeft === 0 ? "TODAY" : ea.daysLeft === 1 ? "TOMORROW" : `IN ${ea.daysLeft}D`;
+        const pyqTake = ea.daysLeft <= 3 ? 2 : 1;
+        ea.mustReadPyqs.slice(0, pyqTake).forEach((top, idx) => {
+          queue.push({
+            id: `ex_pyq_${ea.exam.id}_${top.key}`,
+            priority: base + 8 - idx * 3 + (top.topic.tier === "HOT" ? 6 : 0),
+            category: "EXAM",
+            kind: `EXAM ${dayTag} · ${top.topic.tier} ${top.topic.count}×`,
+            kindCls: ea.daysLeft <= 3 ? "badge-danger" : "badge-hot",
+            subject: ea.exam.subject,
+            title: `${ea.exam.name}: ${top.topic.topic}`,
+            reason: `Readiness ${Math.round(ea.readiness)}% (est. ${ea.estBand}). Pace: ${ea.compsPerDay} CBME + ${ea.hotPerDay} HOT PYQ/day.`,
+            actionTab: "exam",
+            actionLabel: "PYQ",
+            pyqSubj: ea.exam.subject,
+            pyqQuery: top.topic.topic,
+          });
+        });
+        const cgTake = ea.daysLeft <= 3 ? 2 : 1;
+        ea.coreGaps.slice(0, cgTake).forEach((gap, idx) => {
+          const cg = gap.comp;
+          queue.push({
+            id: `ex_comp_${ea.exam.id}_${cg.code}`,
+            priority: base + 4 - idx * 3 + (cg.core ? 4 : 0),
+            category: "EXAM",
+            kind: `EXAM ${dayTag} · ${cg.core ? "CORE" : "GAP"}`,
+            kindCls: ea.daysLeft <= 3 ? "badge-danger" : "badge-warn",
+            subject: ea.exam.subject,
+            title: `${ea.exam.name}: ${cg.code} · ${cg.topicTitle}`,
+            reason: `${cg.description.slice(0, 105)}${cg.description.length > 105 ? "…" : ""}`,
+            actionTab: "competencies",
+            actionLabel: "Study",
+            targetCode: cg.code,
+          });
+        });
+      });
+
+    // 3.1 Custom user to-do items (woven right into priority order!)
+    (state.customTodos || [])
+      .filter((t) => !t.done && t.date <= refDate)
+      .forEach((t) => {
+        const p = t.priority === "CRITICAL" ? 148 : t.priority === "HIGH" ? 108 : 78;
+        const carry = t.date < refDate ? ` · CARRIED` : "";
+        queue.push({
+          id: t.id,
+          isCustom: true,
+          priority: p + (t.date < refDate ? 4 : 0),
+          category: "CUSTOM",
+          kind: `CUSTOM · ${t.priority}${carry}`,
+          kindCls: t.priority === "CRITICAL" ? "badge-danger" : t.priority === "HIGH" ? "badge-accent" : "badge-cold",
+          subject: t.subject || "PY",
+          title: t.title,
+          reason: t.note || `Added for ${t.date}. Check off when finished.`,
+          actionTab: "dashboard",
+          actionLabel: "Task",
+        });
+      });
+
+    // 3a. Weak tags from actual logged marks (< 70%)
+    weakTags.slice(0, 4).forEach((wt) => {
+      const riskBoost = subjectStats[wt.subject]?.passRisk ? 14 : 0;
+      queue.push({
+        id: `wt_${wt.subject}_${wt.tag}`,
+        priority: 95 + (70 - wt.avg) + riskBoost + (isVacation ? 6 : 0),
+        category: "WEAKNESS",
+        kind: subjectStats[wt.subject]?.passRisk ? "WEAK · PASS RISK" : "WEAK MARKS",
+        kindCls: "badge-danger",
+        subject: wt.subject,
+        title: `Fix weak area: ${wt.tag}`,
+        reason: `Averaged ${wt.avg}% across ${wt.count} logged assessment${wt.count > 1 ? "s" : ""}. Review Core CBME + practice related LAQ/SAQs.`,
+        actionTab: "marks",
+        actionLabel: "Marks",
+        filterText: wt.tag,
+      });
+    });
+
+    // 3b. 1-Week Ahead of Class pre-read items (real timetable OR vacation projected syllabus!)
+    if (aheadSource === "schedule") {
+      upcomingSessions
+        .filter((u) => u.codes.length > 0 && u.unprepped.length > 0)
+        .slice(0, 4)
+        .forEach((u) => {
+          const when = u.delta === 0 ? "TODAY" : u.delta === 1 ? "TOMORROW" : `IN ${u.delta}D`;
+          queue.push({
+            id: `pre_${u.date}_${u.time}_${u.subject}`,
+            priority: 90 - u.delta * 2 + (isVacation ? 6 : 0),
+            category: "AHEAD",
+            kind: `AHEAD +${aheadDays}D · ${when}`,
+            kindCls: "badge-accent",
+            subject: u.subject,
+            title: u.text.slice(0, 88),
+            reason: `Upcoming ${u.type} on ${u.date} (${u.time}). Pre-read ${u.unprepped.slice(0, 4).join(", ")} to stay 1 week ahead.`,
+            actionTab: "competencies",
+            actionLabel: "Pre-Read",
+            targetCode: u.unprepped[0],
+          });
+        });
+    } else {
+      aheadItems
+        .filter((x) => x.level < 2)
+        .slice(0, 3)
+        .forEach((x, idx) => {
+          queue.push({
+            id: `ahead_proj_${x.comp.code}`,
+            priority: 86 - idx * 2 + vacBoost,
+            category: "AHEAD",
+            kind: `1W AHEAD · ${x.comp.core ? "CORE" : "NEXT"}`,
+            kindCls: "badge-accent",
+            subject: x.comp.subject,
+            title: `Pre-read ${x.comp.code} · ${x.comp.topicTitle}`,
+            reason: `Vacation projection — get 1 week ahead of class before Jan resumes. ${x.comp.description.slice(0, 95)}${x.comp.description.length > 95 ? "…" : ""}`,
+            actionTab: "competencies",
+            actionLabel: "Pre-Read",
+            targetCode: x.comp.code,
+          });
+        });
+    }
 
     // 3c. Taught backlog (most recent taught competencies still level 0–1, Core prioritized)
     const backlog = comps
@@ -586,14 +711,15 @@
         if (a.core !== b.core) return a.core ? -1 : 1;
         return schedIdx.map[b.code].lastDate.localeCompare(schedIdx.map[a.code].lastDate);
       });
-    backlog.slice(0, 4).forEach((c) => {
+    backlog.slice(0, isVacation ? 6 : 4).forEach((c) => {
       const si = schedIdx.map[c.code];
       const lv = (state.mastery[c.code]?.level) || 0;
       const isLowSubj = subjectStats[c.subject].marks.pct !== null && subjectStats[c.subject].marks.pct < 55;
       queue.push({
         id: `bl_${c.code}`,
-        priority: 76 + (c.core ? 8 : 0) + (isLowSubj ? 10 : 0) + (lv === 0 ? 4 : 0),
-        kind: "TAUGHT BACKLOG",
+        priority: 76 + vacBoost + (c.core ? 8 : 0) + (isLowSubj ? 10 : 0) + (lv === 0 ? 4 : 0),
+        category: "BACKLOG",
+        kind: isVacation ? "VACATION BACKLOG" : "TAUGHT BACKLOG",
         kindCls: "badge-warn",
         subject: c.subject,
         title: `${c.code} · ${c.topicTitle}`,
@@ -628,20 +754,19 @@
     hotCandidates.slice(0, 4).forEach((h) => {
       queue.push({
         id: `hot_${h.key}`,
-        priority: 65 + Math.min(25, h.score * 0.5),
+        priority: 68 + Math.min(25, h.score * 0.5) + (isVacation ? 4 : 0),
+        category: "PYQ",
         kind: `HOT PYQ · ${h.topic.count}×`,
         kindCls: "badge-hot",
         subject: h.subj,
         title: `${h.topic.topic} (${h.chapter})`,
         reason: `Asked ${h.topic.count} times in KMC/MAHE exams (${h.topic.type}). ${h.topic.questions[0]?.text?.slice(0, 95) || "Practice structured answer."}…`,
         actionTab: "exam",
-        actionLabel: "Practice PYQ",
+        actionLabel: "PYQ",
         pyqSubj: h.subj,
         pyqQuery: h.topic.topic,
       });
     });
-
-    queue.sort((a, b) => b.priority - a.priority);
 
     // 4. Stale revisions (studied >= 10 days ago and level 1..3)
     const dueRevisions = Object.entries(state.mastery)
@@ -649,6 +774,117 @@
       .map(([code, v]) => ({ code, age: daysBetween(v.revisedAt, refDate), level: v.level }))
       .sort((a, b) => b.age - a.age)
       .slice(0, 6);
+
+    dueRevisions.slice(0, 2).forEach((r) => {
+      const comp = comps.find((c) => c.code === r.code);
+      if (!comp) return;
+      queue.push({
+        id: `rev_${r.code}`,
+        priority: 72 + Math.min(18, Math.floor((r.age - 10) / 2)) + (isVacation ? 4 : 0),
+        category: "REVISION",
+        kind: `REV DUE · ${r.age}D AGO`,
+        kindCls: "badge-cold",
+        subject: comp.subject,
+        title: `Revise ${r.code} · ${comp.topicTitle}`,
+        reason: `Last revised ${r.age} days ago (currently L${r.level} ${MASTERY_LABELS[r.level]}). Quick recall locks it into long-term memory.`,
+        actionTab: "competencies",
+        actionLabel: "Revise",
+        targetCode: r.code,
+      });
+    });
+
+    queue.sort((a, b) => b.priority - a.priority);
+
+    // Deduplicate any task IDs (e.g. if an exam gap also appears as backlog)
+    const seenIds = new Set();
+    const dedupQueue = [];
+    queue.forEach((item) => {
+      if (seenIds.has(item.id)) return;
+      seenIds.add(item.id);
+      dedupQueue.push({ ...item, priority: Math.round(item.priority) });
+    });
+
+    // Daily check-offs integration (keeps completed items visible even after mastery updates!)
+    const dayDoneMap = (state.todoDone && state.todoDone[refDate]) || {};
+    const activeTodos = [];
+    const completedToday = [];
+    const matchedDoneIds = new Set();
+
+    dedupQueue.forEach((item) => {
+      const rec = dayDoneMap[item.id];
+      if (rec && rec.done) {
+        matchedDoneIds.add(item.id);
+        completedToday.push({ ...item, done: true, doneAt: rec.doneAt || "" });
+      } else {
+        activeTodos.push({ ...item, done: false });
+      }
+    });
+
+    // Include tasks checked off earlier today that dropped out after reprioritization / mastery upgrade
+    Object.entries(dayDoneMap).forEach(([id, rec]) => {
+      if (!rec || !rec.done || matchedDoneIds.has(id)) return;
+      const custom = (state.customTodos || []).find((t) => t.id === id);
+      completedToday.push({
+        id,
+        isCustom: !!rec.isCustom || !!custom,
+        category: "DONE",
+        subject: rec.subject || custom?.subject || "PY",
+        kind: rec.kind || "DONE",
+        kindCls: "badge-ok",
+        title: rec.title || custom?.title || id,
+        reason: "Completed earlier today.",
+        done: true,
+        doneAt: rec.doneAt || "",
+        priority: 0,
+      });
+    });
+
+    const dailyTodos = activeTodos.slice(0, dailyCap);
+    const totalToday = dailyTodos.length + completedToday.length;
+    const doneToday = completedToday.length;
+
+    // Streak: consecutive days up to refDate with >= 1 task completed
+    let streakDays = 0;
+    const doneDates = state.todoDone || {};
+    let cursor = refDate;
+    for (let i = 0; i < 60; i++) {
+      const entry = doneDates[cursor];
+      if (entry && Object.keys(entry).length > 0) {
+        streakDays++;
+        const dt = new Date(cursor + "T00:00:00");
+        dt.setDate(dt.getDate() - 1);
+        cursor = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      } else if (i === 0) {
+        // Allow streak from yesterday if today hasn't checked one off yet
+        const dt = new Date(cursor + "T00:00:00");
+        dt.setDate(dt.getDate() - 1);
+        cursor = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      } else {
+        break;
+      }
+    }
+
+    const todoSummary = {
+      total: totalToday,
+      activeCount: dailyTodos.length,
+      doneCount: doneToday,
+      overflowCount: Math.max(0, activeTodos.length - dailyCap),
+      pct: totalToday > 0 ? Math.round((doneToday / totalToday) * 100) : 0,
+      streakDays,
+      dailyCap,
+    };
+
+    // Plain-English explanation of why the priority list looks the way it does right now
+    let priorityReason = "";
+    if (nextExam && nextExam.daysLeft <= 1) {
+      priorityReason = `Auto-reprioritized: "${nextExam.exam.name}" is ${nextExam.daysLeft === 0 ? "TODAY" : "TOMORROW"} — exam gaps & HOT PYQs jumped straight to the top.`;
+    } else if (nextExam && nextExam.daysLeft <= 7) {
+      priorityReason = `Exam crunch active: "${nextExam.exam.name}" in ${nextExam.daysLeft} days is boosted above regular backlog & pre-read.`;
+    } else if (isVacation) {
+      priorityReason = `Vacation Catch-Up active: prioritizing taught backlog (${backlog.length}) + weak areas (${weakTags.length}) + getting 1 week ahead (${aheadRadar.prepped}/${aheadRadar.total}).`;
+    } else if (weakTags.length > 0) {
+      priorityReason = `Weak-area focus active: ${weakTags.length} low-scoring tag(s) ranked above routine reading.`;
+    }
 
     // 5. Recent 7 days taught vs next 7 days upcoming snapshot
     const recentTaught = [];
@@ -690,10 +926,12 @@
       }
     });
     if (backlog.length > 0) {
-      advice.push({ cls: "callout-warn", text: `${backlog.length} scheduled & taught competencies are still marked Unseen or Skimmed. Clear the top ${Math.min(3, backlog.length)} today to eliminate backlog.` });
+      advice.push({ cls: "callout-warn", text: `${backlog.length} scheduled & taught competencies are still marked Unseen or Skimmed. Clear the top ${Math.min(isVacation ? 5 : 3, backlog.length)} today to eliminate backlog.` });
     }
-    if (upcomingSessions.filter((u) => u.unprepped.length > 0).length > 0) {
-      advice.push({ cls: "callout", text: `${upcomingSessions.filter((u) => u.unprepped.length > 0).length} upcoming class(es) in the next 7 days have un-prepped CBME codes. A 15-min skim keeps you ahead of class.` });
+    if (aheadRadar.source === "schedule" && upcomingSessions.filter((u) => u.unprepped.length > 0).length > 0) {
+      advice.push({ cls: "callout", text: `${upcomingSessions.filter((u) => u.unprepped.length > 0).length} upcoming class(es) in the next ${aheadDays} days have un-prepped CBME codes. A 15-min skim keeps you 1 week ahead.` });
+    } else if (aheadRadar.source === "projected" && aheadRadar.total > aheadRadar.studied) {
+      advice.push({ cls: "callout", text: `Vacation window detected: ${aheadRadar.total - aheadRadar.studied} projected next-week competencies queued so you return 1 week ahead of class.` });
     }
     if (!state.marks.length) {
       advice.push({ cls: "callout", text: `No marks logged yet. Add your FA-1, viva, PCT, or self-quiz scores under "Marks & Judge" to activate score-calibrated readiness judging.` });
@@ -702,13 +940,20 @@
     return {
       refDate,
       batch,
+      isVacation,
+      vmPref,
+      aheadRadar,
+      priorityReason,
       overallScore,
       overallTier,
       overallMarks,
       subjectStats,
       schedIdx,
       weakTags,
-      queue: queue.slice(0, 10),
+      queue: dedupQueue.slice(0, 12),
+      dailyTodos,
+      completedToday,
+      todoSummary,
       backlogCount: backlog.length,
       upcomingSessions: upcomingSessions.slice(0, 12),
       recentTaught: recentTaught.slice(0, 10),

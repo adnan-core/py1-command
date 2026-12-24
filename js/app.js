@@ -35,7 +35,20 @@
     pyqLimit: 50,
     // Marks filter
     marksSubj: "ALL",
+    // Daily to-do UI
+    showDoneToday: true,
   };
+
+  function restoreSearchFocus(id, start, end) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.focus();
+    try {
+      const s = typeof start === "number" ? start : el.value.length;
+      const e = typeof end === "number" ? end : s;
+      el.setSelectionRange(s, e);
+    } catch (_) {}
+  }
 
   function esc(s) {
     return String(s ?? "")
@@ -511,6 +524,22 @@
           <label class="label" for="setRefDate">Schedule Reference Date <span class="muted">(blank = today)</span></label>
           <input class="input mono" type="date" id="setRefDate" value="${esc(st.profile.refDate || "")}">
         </div>
+        <div>
+          <label class="label" for="setVacMode">Study Mode (Auto-Priority)</label>
+          <select class="select" id="setVacMode">
+            <option value="auto" ${(st.profile.vacationMode || "auto") === "auto" ? "selected" : ""}>Auto (detects vacation)</option>
+            <option value="on" ${st.profile.vacationMode === "on" ? "selected" : ""}>Vacation Catch-Up (ON)</option>
+            <option value="off" ${st.profile.vacationMode === "off" ? "selected" : ""}>Regular Class Mode</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="setAheadDays">Ahead-of-Class Goal (days)</label>
+          <input class="input mono" type="number" min="1" max="21" id="setAheadDays" value="${esc(st.profile.aheadDays ?? 7)}">
+        </div>
+        <div>
+          <label class="label" for="setDailyCap">Daily To-Do Limit (tasks/day)</label>
+          <input class="input mono" type="number" min="4" max="25" id="setDailyCap" value="${esc(st.profile.dailyCap ?? 10)}">
+        </div>
       </div>
 
       <div>
@@ -558,6 +587,9 @@
         batch: document.getElementById("setBatch").value,
         targetScore: Math.max(50, Math.min(95, Number(document.getElementById("setTarget").value) || 70)),
         refDate: document.getElementById("setRefDate").value || "",
+        vacationMode: document.getElementById("setVacMode").value || "auto",
+        aheadDays: Math.max(1, Math.min(21, Number(document.getElementById("setAheadDays").value) || 7)),
+        dailyCap: Math.max(4, Math.min(25, Number(document.getElementById("setDailyCap").value) || 10)),
       });
       document.querySelectorAll("[data-att]").forEach((inp) => {
         const [s, field] = inp.getAttribute("data-att").split(":");
@@ -750,6 +782,60 @@
     };
   }
 
+  function openAddTodoModal() {
+    openModal("Add Priority Task to Today's To-Do", `
+      <div class="callout">Custom tasks are ranked alongside your auto-calculated exam, backlog, weakness, and 1-week-ahead items. Incomplete tasks carry over automatically until you check them off.</div>
+      <div>
+        <label class="label" for="tdTitle">Task Title</label>
+        <input class="input" id="tdTitle" placeholder="e.g., Revise brachial plexus diagram + 2 SAQs">
+      </div>
+      <div class="form-grid">
+        <div>
+          <label class="label" for="tdSubj">Subject</label>
+          <select class="select" id="tdSubj">
+            <option value="AN">Anatomy (AN)</option>
+            <option value="PY">Physiology (PY)</option>
+            <option value="BC">Biochemistry (BC)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="tdPrio">Priority</label>
+          <select class="select" id="tdPrio">
+            <option value="CRITICAL">Critical (P148 — urgent)</option>
+            <option value="HIGH" selected>High (P108)</option>
+            <option value="NORMAL">Normal (P78)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="tdDate">Due Date</label>
+          <input class="input mono" type="date" id="tdDate" value="${esc(Store.getRefDate())}">
+        </div>
+      </div>
+      <div>
+        <label class="label" for="tdNote">Optional Note</label>
+        <input class="input" id="tdNote" placeholder="e.g., BDC Vol 1 p.84–88">
+      </div>
+    `, `
+      <button class="btn" id="tdCancel">Cancel</button>
+      <button class="btn btn-primary" id="tdSave">Add to Checklist</button>
+    `);
+    document.getElementById("tdCancel").onclick = closeModal;
+    document.getElementById("tdSave").onclick = () => {
+      const title = document.getElementById("tdTitle").value.trim();
+      if (!title) { toast("Enter a task title"); return; }
+      Store.addCustomTodo({
+        title,
+        subject: document.getElementById("tdSubj").value,
+        priority: document.getElementById("tdPrio").value,
+        date: document.getElementById("tdDate").value || Store.getRefDate(),
+        note: document.getElementById("tdNote").value,
+      });
+      toast("Added to today's priority list");
+      closeModal();
+      render();
+    };
+  }
+
   function openStudyLogModal() {
     openModal("Log Study Session", `
       <div class="form-grid">
@@ -909,31 +995,105 @@
 
       <div class="grid grid-asym">
         <div class="card">
-          <div class="card-head">
-            <h2 class="card-title"><span class="dot dot-danger dot-pulse"></span> Top Action Queue (Ranked by Yield × Urgency × Weakness)</h2>
-            <span class="badge">${ev.queue.length} MOVES</span>
+          <div class="card-head" style="align-items:flex-start;">
+            <div>
+              <h2 class="card-title"><span class="dot ${ev.nextExam && ev.nextExam.daysLeft <= 3 ? "dot-danger" : ev.isVacation ? "dot-warn" : "dot-ok"} dot-pulse"></span> Today's Priority To-Do (${esc(ev.refDate)})</h2>
+              <div class="row-meta" style="margin-top:4px;">
+                <span class="badge ${ev.isVacation ? "badge-warn" : "badge-accent"}">${ev.isVacation ? "VACATION CATCH-UP" : "CLASS PACE"}</span>
+                <span class="badge badge-ok">${ev.todoSummary.doneCount}/${ev.todoSummary.total} DONE</span>
+                ${ev.todoSummary.streakDays > 0 ? `<span class="badge">STREAK ${ev.todoSummary.streakDays}D</span>` : ""}
+                ${ev.todoSummary.overflowCount > 0 ? `<span class="badge badge-cold">+${ev.todoSummary.overflowCount} QUEUED</span>` : ""}
+              </div>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:flex-end;">
+              <div class="seg-group">
+                <button class="seg-btn ${ev.vmPref === "auto" ? "active" : ""}" data-vm="auto" title="Auto-detect vacation from timetable">Auto</button>
+                <button class="seg-btn ${ev.vmPref === "on" ? "active" : ""}" data-vm="on" title="Force Vacation Catch-Up (boost backlog + weakness + 1w ahead)">Vac</button>
+                <button class="seg-btn ${ev.vmPref === "off" ? "active" : ""}" data-vm="off" title="Regular class pacing">Reg</button>
+              </div>
+              <button class="btn btn-sm" id="dashAddTodo">+ Task</button>
+              <button class="btn btn-sm" id="dashAddExamBtn">+ Exam</button>
+            </div>
           </div>
+
+          <div class="bar" style="margin-bottom:8px;"><div class="bar-fill ${ev.todoSummary.pct >= 80 ? "ok" : ""}" style="width:${ev.todoSummary.pct}%"></div></div>
+          ${ev.priorityReason ? `<div class="callout ${ev.nextExam && ev.nextExam.daysLeft <= 1 ? "callout-danger" : ev.isVacation ? "callout-warn" : ""}" style="margin-bottom:10px;font-size:11.5px;">${esc(ev.priorityReason)}</div>` : ""}
+
           <div class="list-stack">
-            ${ev.queue.map((q) => `
-              <div class="row-item">
-                <div class="row-main">
-                  <div class="row-title">${esc(q.title)}</div>
-                  <div class="muted" style="font-size:12px;margin-top:2px;">${esc(q.reason)}</div>
-                  <div class="row-meta">
-                    ${subjBadge(q.subject)}
-                    <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
+            ${ev.dailyTodos.length ? ev.dailyTodos.map((q) => {
+              const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
+              return `
+                <div class="todo-row ${rowAccent}">
+                  <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" ${q.done ? "checked" : ""} aria-label="Mark done">
+                  <div class="todo-main">
+                    <div class="todo-title">${esc(q.title)}</div>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(q.reason)}</div>
+                    <div class="row-meta">
+                      <span class="prio-tag ${q.priority >= 115 ? "hi" : ""}">P${q.priority}</span>
+                      ${subjBadge(q.subject)}
+                      <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
+                    </div>
+                  </div>
+                  <div class="todo-actions">
+                    ${!q.isCustom ? `<button class="btn btn-xs" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>` : `<button class="btn btn-xs btn-danger" data-todo-del="${esc(q.id)}" title="Delete custom task">Del</button>`}
                   </div>
                 </div>
-                <button class="btn btn-sm" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>
-              </div>
-            `).join("")}
+              `;
+            }).join("") : `
+              <div class="callout callout-ok">All prioritized tasks for today are checked off! Add a custom task or raise your Daily Limit in <strong>Data</strong> if you want extra stretch targets.</div>
+            `}
           </div>
+
+          ${ev.completedToday.length ? `
+            <div class="todo-done-head">
+              <span class="label" style="margin:0;">Completed Today (${ev.completedToday.length})</span>
+              <button class="btn btn-xs" id="toggleDoneTodayBtn">${ui.showDoneToday ? "Hide" : "Show"}</button>
+            </div>
+            ${ui.showDoneToday ? `
+              <div class="list-stack" style="margin-top:8px;">
+                ${ev.completedToday.map((q) => `
+                  <div class="todo-row is-done">
+                    <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" checked aria-label="Unmark done">
+                    <div class="todo-main">
+                      <div class="todo-title">${esc(q.title)}</div>
+                      <div class="row-meta">
+                        ${subjBadge(q.subject)}
+                        <span class="badge badge-ok">DONE</span>
+                        <span class="badge">${esc(q.kind)}</span>
+                      </div>
+                    </div>
+                    ${q.isCustom ? `<button class="btn btn-xs" data-todo-del="${esc(q.id)}" title="Remove custom task">Del</button>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          ` : ""}
         </div>
 
         <div class="list-stack" style="gap:12px;">
           <div class="card">
             <div class="card-head">
-              <h2 class="card-title">Ahead of Class Radar (Next 7 Days · ${esc(ev.batch)})</h2>
+              <h2 class="card-title">1-Week Ahead Target (+${ev.aheadRadar.aheadDays}D)</h2>
+              <span class="badge ${ev.aheadRadar.statusCls}">${esc(ev.aheadRadar.status)}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;">
+              <span class="text-2">${ev.aheadRadar.source === "schedule" ? "Pre-read upcoming classes" : "Projected next-week syllabus (vacation)"}</span>
+              <span class="mono fw-700">${ev.aheadRadar.prepped}/${ev.aheadRadar.total} (${ev.aheadRadar.pct}%)</span>
+            </div>
+            <div class="bar" style="margin-bottom:8px;"><div class="bar-fill ${ev.aheadRadar.pct >= 85 ? "ok" : ""}" style="width:${ev.aheadRadar.pct}%"></div></div>
+            ${ev.aheadRadar.items.length ? `
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                ${ev.aheadRadar.items.map((x) => `
+                  <span class="chip-code" data-open-comp="${esc(x.comp.code)}" style="${x.level >= 2 ? "border-color:var(--ok);color:var(--ok);" : x.level === 1 ? "border-color:var(--accent);color:var(--accent);" : ""}">${esc(x.comp.code)} · L${x.level}</span>
+                `).join("")}
+              </div>
+              <div class="muted" style="font-size:11px;margin-top:6px;">Studied+ (L2+): <span class="mono">${ev.aheadRadar.studied}/${ev.aheadRadar.total}</span> · Click any code chip to pre-read &amp; rate it.</div>
+            ` : `<div class="muted" style="font-size:12px;">All competencies in this window are covered!</div>`}
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Upcoming Classes (${ev.aheadRadar.aheadDays}D · ${esc(ev.batch)})</h2>
               <button class="btn btn-xs" data-go-tab="schedule">Full Timetable</button>
             </div>
             ${ev.upcomingSessions.length ? `
@@ -1698,8 +1858,50 @@
     if (dMarks) dMarks.onclick = () => openMarksModal();
     const dAddEx = document.getElementById("dashAddExam");
     if (dAddEx) dAddEx.onclick = () => openExamModal();
+    const dAddEx2 = document.getElementById("dashAddExamBtn");
+    if (dAddEx2) dAddEx2.onclick = () => openExamModal();
+    const dAddTodo = document.getElementById("dashAddTodo");
+    if (dAddTodo) dAddTodo.onclick = openAddTodoModal;
     const dOpenPl = document.getElementById("dashOpenPlanner");
     if (dOpenPl) dOpenPl.onclick = () => { ui.examSub = "PLANNER"; setTab("exam"); };
+    const tDoneBtn = document.getElementById("toggleDoneTodayBtn");
+    if (tDoneBtn) tDoneBtn.onclick = () => { ui.showDoneToday = !ui.showDoneToday; render(); };
+
+    document.querySelectorAll("[data-vm]").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute("data-vm");
+        Store.updateProfile({ vacationMode: mode });
+        toast(mode === "on" ? "Vacation Catch-Up ON" : mode === "off" ? "Regular Class Mode" : "Auto Mode (detects vacation)");
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-todo-toggle]").forEach((cb) => {
+      cb.onchange = () => {
+        const id = cb.getAttribute("data-todo-toggle");
+        const task =
+          ev.dailyTodos.find((x) => x.id === id) ||
+          ev.completedToday.find((x) => x.id === id) ||
+          ev.queue.find((x) => x.id === id);
+        if (!task) return;
+        if (task.isCustom) {
+          Store.toggleCustomTodo(id);
+        } else {
+          Store.toggleTodoDone(ev.refDate, task);
+        }
+        toast(cb.checked ? "Marked done for today!" : "Moved back to active list");
+        render();
+      };
+    });
+
+    document.querySelectorAll("[data-todo-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute("data-todo-del");
+        Store.deleteCustomTodo(id);
+        toast("Removed custom task");
+        render();
+      };
+    });
 
     // Exam planner controls
     const exAdd = document.getElementById("exAddBtn");
@@ -1747,7 +1949,7 @@
       b.onclick = () => { ui.schedWindow = b.getAttribute("data-sw"); render(); };
     });
     const sSearch = document.getElementById("schedSearch");
-    if (sSearch) sSearch.oninput = (e) => { ui.schedQuery = e.target.value; render(); const el = document.getElementById("schedSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    if (sSearch) sSearch.oninput = (e) => { const s = e.target.selectionStart, en = e.target.selectionEnd; ui.schedQuery = e.target.value; render(); restoreSearchFocus("schedSearch", s, en); };
     const sMonth = document.getElementById("schedMonthSel");
     if (sMonth) sMonth.onchange = (e) => { ui.schedMonth = e.target.value; render(); };
     const sSubj = document.getElementById("schedSubjSel");
@@ -1773,7 +1975,7 @@
       b.onclick = () => { ui.compSubj = b.getAttribute("data-cs"); ui.compTopic = "ALL"; ui.compLimit = 60; render(); };
     });
     const cSearch = document.getElementById("compSearch");
-    if (cSearch) cSearch.oninput = (e) => { ui.compQuery = e.target.value; ui.compLimit = 60; render(); const el = document.getElementById("compSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    if (cSearch) cSearch.oninput = (e) => { const s = e.target.selectionStart, en = e.target.selectionEnd; ui.compQuery = e.target.value; ui.compLimit = 60; render(); restoreSearchFocus("compSearch", s, en); };
     const cTopic = document.getElementById("compTopicSel");
     if (cTopic) cTopic.onchange = (e) => { ui.compTopic = e.target.value; render(); };
     const cCore = document.getElementById("compCoreSel");
@@ -1809,7 +2011,7 @@
       };
     });
     const pSearch = document.getElementById("pyqSearch");
-    if (pSearch) pSearch.oninput = (e) => { ui.pyqQuery = e.target.value; ui.pyqLimit = 50; render(); const el = document.getElementById("pyqSearch"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+    if (pSearch) pSearch.oninput = (e) => { const s = e.target.selectionStart, en = e.target.selectionEnd; ui.pyqQuery = e.target.value; ui.pyqLimit = 50; render(); restoreSearchFocus("pyqSearch", s, en); };
     const pChap = document.getElementById("pyqChapSel");
     if (pChap) pChap.onchange = (e) => { ui.pyqChap = e.target.value; render(); };
     const pTier = document.getElementById("pyqTierSel");
@@ -1909,5 +2111,38 @@
     }
   }
 
+  function setupPWA() {
+    const installBtn = document.getElementById("btnInstallApp");
+    let deferredPrompt = null;
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (installBtn) installBtn.classList.remove("hidden");
+    });
+
+    if (installBtn) {
+      installBtn.onclick = async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice.catch(() => ({ outcome: "dismissed" }));
+        deferredPrompt = null;
+        installBtn.classList.add("hidden");
+        if (choice.outcome === "accepted") toast("Installing PY1 Command...");
+      };
+    }
+
+    window.addEventListener("appinstalled", () => {
+      deferredPrompt = null;
+      if (installBtn) installBtn.classList.add("hidden");
+      toast("PY1 Command installed!");
+    });
+
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+    }
+  }
+
   init();
+  setupPWA();
 })();

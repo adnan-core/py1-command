@@ -22,6 +22,9 @@
         batch: "B1",
         targetScore: 70,
         refDate: "", // empty = live today; user can override to browse/simulate any date
+        aheadDays: 7, // goal: stay 1 week ahead of class
+        vacationMode: "auto", // "auto" | "on" | "off"
+        dailyCap: 10, // prioritized auto-tasks shown per day
       },
       // mastery[code] = { level: 0..4, revisedAt: 'YYYY-MM-DD', note: '' }
       mastery: {},
@@ -41,6 +44,10 @@
       studyLog: [],
       // exams = [{ id, name, subject, type, date, topicNums: [], codesText: '', pyqChapters: [], notes: '' }]
       exams: [],
+      // todoDone[isoDate][taskId] = { done: true, doneAt, title, kind, subject }
+      todoDone: {},
+      // customTodos = [{ id, date, subject, priority: 'CRITICAL'|'HIGH'|'NORMAL', title, note, done, createdAt, doneAt }]
+      customTodos: [],
     };
   }
 
@@ -57,6 +64,8 @@
       classChecks: raw.classChecks && typeof raw.classChecks === "object" ? raw.classChecks : {},
       studyLog: Array.isArray(raw.studyLog) ? raw.studyLog : [],
       exams: Array.isArray(raw.exams) ? raw.exams : [],
+      todoDone: raw.todoDone && typeof raw.todoDone === "object" ? raw.todoDone : {},
+      customTodos: Array.isArray(raw.customTodos) ? raw.customTodos : [],
       attendance: {
         AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
         PY: { ...def.attendance.PY, ...(raw.attendance?.PY || {}) },
@@ -232,6 +241,80 @@
     save();
   }
 
+  function toggleTodoDone(dateISO, taskMeta) {
+    const day = dateISO || getRefDate();
+    if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") {
+      state.todoDone[day] = {};
+    }
+    const id = taskMeta.id;
+    const prev = state.todoDone[day][id];
+    if (prev && prev.done) {
+      delete state.todoDone[day][id];
+      if (!Object.keys(state.todoDone[day]).length) delete state.todoDone[day];
+    } else {
+      state.todoDone[day][id] = {
+        done: true,
+        doneAt: new Date().toISOString(),
+        title: String(taskMeta.title || "").trim(),
+        kind: String(taskMeta.kind || "").trim(),
+        subject: taskMeta.subject || "PY",
+      };
+    }
+    save();
+  }
+
+  function addCustomTodo(entry) {
+    const item = {
+      id: "td_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      date: entry.date || getRefDate(),
+      subject: entry.subject || "PY",
+      priority: ["CRITICAL", "HIGH", "NORMAL"].includes(entry.priority) ? entry.priority : "HIGH",
+      title: String(entry.title || "").trim() || "Study Task",
+      note: String(entry.note || "").trim(),
+      done: false,
+      createdAt: new Date().toISOString(),
+      doneAt: "",
+    };
+    state.customTodos.unshift(item);
+    save();
+    return item;
+  }
+
+  function toggleCustomTodo(id) {
+    const item = state.customTodos.find((t) => t.id === id);
+    if (!item) return;
+    item.done = !item.done;
+    item.doneAt = item.done ? new Date().toISOString() : "";
+    // Also mirror completion in todoDone for streak tracking on the reference day
+    const day = getRefDate();
+    if (item.done) {
+      if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") state.todoDone[day] = {};
+      state.todoDone[day][item.id] = {
+        done: true,
+        doneAt: item.doneAt,
+        title: item.title,
+        kind: `CUSTOM · ${item.priority}`,
+        subject: item.subject,
+        isCustom: true,
+      };
+    } else if (state.todoDone[day]?.[item.id]) {
+      delete state.todoDone[day][item.id];
+      if (!Object.keys(state.todoDone[day]).length) delete state.todoDone[day];
+    }
+    save();
+  }
+
+  function deleteCustomTodo(id) {
+    state.customTodos = state.customTodos.filter((t) => t.id !== id);
+    Object.keys(state.todoDone || {}).forEach((d) => {
+      if (state.todoDone[d]?.[id]?.isCustom) {
+        delete state.todoDone[d][id];
+        if (!Object.keys(state.todoDone[d]).length) delete state.todoDone[d];
+      }
+    });
+    save();
+  }
+
   function exportJSON() {
     return JSON.stringify(state, null, 2);
   }
@@ -266,6 +349,10 @@
     addStudyLog,
     upsertExam,
     deleteExam,
+    toggleTodoDone,
+    addCustomTodo,
+    toggleCustomTodo,
+    deleteCustomTodo,
     exportJSON,
     importJSON,
     applyCloudState,
