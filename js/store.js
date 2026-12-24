@@ -39,6 +39,8 @@
       },
       // studyLog = [{ id, date, minutes, subject, note }]
       studyLog: [],
+      // exams = [{ id, name, subject, type, date, topicNums: [], codesText: '', pyqChapters: [], notes: '' }]
+      exams: [],
     };
   }
 
@@ -54,6 +56,7 @@
       marks: Array.isArray(raw.marks) ? raw.marks : [],
       classChecks: raw.classChecks && typeof raw.classChecks === "object" ? raw.classChecks : {},
       studyLog: Array.isArray(raw.studyLog) ? raw.studyLog : [],
+      exams: Array.isArray(raw.exams) ? raw.exams : [],
       attendance: {
         AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
         PY: { ...def.attendance.PY, ...(raw.attendance?.PY || {}) },
@@ -204,6 +207,31 @@
     save();
   }
 
+  function upsertExam(entry) {
+    const item = {
+      id: entry.id || "ex_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      name: String(entry.name || "").trim() || "Upcoming Exam",
+      subject: entry.subject || "AN",
+      type: entry.type || "Sessional",
+      date: entry.date || todayISO(),
+      topicNums: Array.isArray(entry.topicNums) ? Array.from(new Set(entry.topicNums.map(Number))).sort((a, b) => a - b) : [],
+      codesText: String(entry.codesText || "").trim(),
+      pyqChapters: Array.isArray(entry.pyqChapters) ? Array.from(new Set(entry.pyqChapters.filter(Boolean))) : [],
+      notes: String(entry.notes || "").trim(),
+    };
+    const idx = state.exams.findIndex((e) => e.id === item.id);
+    if (idx >= 0) state.exams[idx] = item;
+    else state.exams.push(item);
+    state.exams.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    save();
+    return item;
+  }
+
+  function deleteExam(id) {
+    state.exams = state.exams.filter((e) => e.id !== id);
+    save();
+  }
+
   function exportJSON() {
     return JSON.stringify(state, null, 2);
   }
@@ -236,6 +264,8 @@
     deleteMark,
     setAttendance,
     addStudyLog,
+    upsertExam,
+    deleteExam,
     exportJSON,
     importJSON,
     applyCloudState,

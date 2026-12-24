@@ -25,7 +25,7 @@
     compQuery: "",
     compLimit: 60,
     // Exam & PYQs filters
-    examSub: "PYQS", // PYQS | BLUEPRINT
+    examSub: "PLANNER", // PLANNER | PYQS | BLUEPRINT
     pyqSubj: "PY",
     pyqChap: "ALL",
     pyqTier: "ALL",
@@ -604,6 +604,152 @@
     };
   }
 
+  function openExamModal(existing) {
+    const st = Store.get();
+    const ev = Engine.evaluate(ui.data, st);
+    const ex = existing || {
+      name: "",
+      subject: "AN",
+      type: "Sessional",
+      date: "",
+      topicNums: [],
+      codesText: "",
+      pyqChapters: [],
+      notes: "",
+    };
+
+    function renderScopeCheckboxes(subj, chosenTopics, chosenChaps) {
+      const topics = ui.data.competencies.topics[subj] || [];
+      const chaps = ui.data.pyqs[subj]?.chapters || [];
+      return `
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <label class="label" style="margin:0;">CBME Topics in Syllabus (${topics.length})</label>
+            <button type="button" class="btn btn-xs" id="exAutoTaughtBtn">Select Taught So Far</button>
+          </div>
+          <div style="max-height:150px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--r-sm);padding:7px;background:var(--surface-2);display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px;">
+            ${topics.map((t) => `
+              <label class="check-row" style="font-weight:500;">
+                <input type="checkbox" data-ex-topic="${t.num}" ${chosenTopics.has(t.num) ? "checked" : ""}>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">T${t.num}: ${esc(t.title)}</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+        <div>
+          <label class="label">KMC/MAHE PYQ Chapters (optional — auto-matched if empty)</label>
+          <div style="max-height:120px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--r-sm);padding:7px;background:var(--surface-2);display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:4px;">
+            ${chaps.map((ch) => `
+              <label class="check-row" style="font-weight:500;">
+                <input type="checkbox" data-ex-chap="${esc(ch.chapter)}" ${chosenChaps.has(ch.chapter) ? "checked" : ""}>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.chapter)} (${ch.totalQuestions})</span>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const body = `
+      <div class="form-grid">
+        <div>
+          <label class="label" for="exName">Exam Name</label>
+          <input class="input" id="exName" placeholder="e.g., First Sessional Physiology" value="${esc(ex.name)}">
+        </div>
+        <div>
+          <label class="label" for="exDate">Exam Date</label>
+          <input class="input mono" type="date" id="exDate" value="${esc(ex.date || Store.getRefDate())}">
+        </div>
+        <div>
+          <label class="label" for="exSubj">Subject</label>
+          <select class="select" id="exSubj">
+            <option value="AN" ${ex.subject === "AN" ? "selected" : ""}>Anatomy (AN)</option>
+            <option value="PY" ${ex.subject === "PY" ? "selected" : ""}>Physiology (PY)</option>
+            <option value="BC" ${ex.subject === "BC" ? "selected" : ""}>Biochemistry (BC)</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="exType">Exam Type</label>
+          <select class="select" id="exType">
+            ${["Sessional", "FA", "PCT", "Viva", "OSPE", "Practical", "University Mock"].map((t) => `<option value="${t}" ${ex.type === t ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="label" for="exCodes">Specific Competency Codes (optional)</label>
+        <input class="input mono" id="exCodes" placeholder="e.g., PY1.1-PY2.11, PY5.12" value="${esc(ex.codesText || "")}">
+      </div>
+      <div id="exScopeWrap" style="display:flex;flex-direction:column;gap:10px;">
+        ${renderScopeCheckboxes(ex.subject, new Set((ex.topicNums || []).map(Number)), new Set(ex.pyqChapters || []))}
+      </div>
+      <div>
+        <label class="label" for="exNotes">Syllabus / Pattern Notes</label>
+        <textarea class="textarea" id="exNotes" placeholder="e.g., E-Pad 25m MCQs + 3x5m SAQs, focus on clinical cases...">${esc(ex.notes || "")}</textarea>
+      </div>
+    `;
+
+    openModal(existing ? "Edit Upcoming Exam" : "Add Upcoming Exam for Analysis", body, `
+      ${existing ? `<button class="btn btn-danger" id="exDeleteBtn" style="margin-right:auto;">Delete</button>` : ""}
+      <button class="btn" id="exCancelBtn">Cancel</button>
+      <button class="btn btn-primary" id="exSaveBtn">Analyze &amp; Save</button>
+    `);
+
+    function bindTaughtBtn() {
+      const btn = document.getElementById("exAutoTaughtBtn");
+      if (!btn) return;
+      btn.onclick = () => {
+        const subj = document.getElementById("exSubj").value;
+        const taughtTopics = new Set();
+        ui.data.competencies.competencies.forEach((c) => {
+          if (c.subject !== subj) return;
+          const si = ev.schedIdx.map[c.code];
+          if (si && (si.status === "taught" || si.status === "today")) taughtTopics.add(c.topicNum);
+        });
+        document.querySelectorAll("[data-ex-topic]").forEach((cb) => {
+          cb.checked = taughtTopics.has(Number(cb.getAttribute("data-ex-topic")));
+        });
+        toast(`Selected ${taughtTopics.size} taught topic(s)`);
+      };
+    }
+    bindTaughtBtn();
+
+    document.getElementById("exSubj").onchange = (e) => {
+      document.getElementById("exScopeWrap").innerHTML = renderScopeCheckboxes(e.target.value, new Set(), new Set());
+      bindTaughtBtn();
+    };
+    document.getElementById("exCancelBtn").onclick = closeModal;
+    if (existing) {
+      document.getElementById("exDeleteBtn").onclick = () => {
+        Store.deleteExam(existing.id);
+        toast("Exam removed");
+        closeModal();
+        render();
+      };
+    }
+    document.getElementById("exSaveBtn").onclick = () => {
+      const name = document.getElementById("exName").value.trim();
+      const date = document.getElementById("exDate").value;
+      if (!name || !date) { toast("Enter exam name and date"); return; }
+      const topicNums = Array.from(document.querySelectorAll("[data-ex-topic]:checked")).map((cb) => Number(cb.getAttribute("data-ex-topic")));
+      const pyqChapters = Array.from(document.querySelectorAll("[data-ex-chap]:checked")).map((cb) => cb.getAttribute("data-ex-chap"));
+      Store.upsertExam({
+        id: existing?.id,
+        name,
+        subject: document.getElementById("exSubj").value,
+        type: document.getElementById("exType").value,
+        date,
+        topicNums,
+        codesText: document.getElementById("exCodes").value,
+        pyqChapters,
+        notes: document.getElementById("exNotes").value,
+      });
+      toast(`Saved & analyzed: ${name}`);
+      closeModal();
+      ui.examSub = "PLANNER";
+      setTab("exam");
+    };
+  }
+
   function openStudyLogModal() {
     openModal("Log Study Session", `
       <div class="form-grid">
@@ -730,6 +876,36 @@
           ${ev.advice.map((a) => `<div class="callout ${a.cls}">${esc(a.text)}</div>`).join("")}
         </div>
       ` : ""}
+
+      ${ev.nextExam ? `
+        <div class="card" style="margin-bottom:12px;border-left:3px solid var(--${ev.nextExam.exam.subject.toLowerCase()});">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Next Exam Radar · ${esc(ev.nextExam.exam.name)}</h2>
+              <div class="row-meta">
+                ${subjBadge(ev.nextExam.exam.subject)}
+                <span class="badge ${ev.nextExam.risk.cls}">${esc(ev.nextExam.risk.label)}</span>
+                <span class="badge">${ev.nextExam.daysLeft === 0 ? "TODAY" : `${ev.nextExam.daysLeft} DAYS LEFT`}</span>
+                <span class="badge">${esc(ev.nextExam.exam.date)}</span>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="mono fw-700" style="font-size:20px;">${Math.round(ev.nextExam.readiness)}%</div>
+              <div class="mono muted" style="font-size:10px;">EST ${esc(ev.nextExam.estBand)}</div>
+            </div>
+          </div>
+          <div class="bar" style="margin-bottom:8px;"><div class="bar-fill ${barClsForPct(ev.nextExam.readiness)}" style="width:${ev.nextExam.readiness}%"></div></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;">
+            <span class="text-2">Daily pace: <strong>${ev.nextExam.compsPerDay} CBME</strong> + <strong>${ev.nextExam.hotPerDay} HOT PYQ</strong> / day (${ev.nextExam.remainingComps} gaps · ${ev.nextExam.remainingHotCount} HOT left)</span>
+            <button class="btn btn-sm" id="dashOpenPlanner">Open Study Plan</button>
+          </div>
+        </div>
+      ` : `
+        <div class="callout" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>Have an upcoming exam (First Sessional, FA-2, Viva)? Add it to get a syllabus readiness breakdown, score estimate &amp; daily <strong>what-to-read</strong> plan.</span>
+          <button class="btn btn-sm btn-primary" id="dashAddExam">+ Add Upcoming Exam</button>
+        </div>
+      `}
 
       <div class="grid grid-asym">
         <div class="card">
@@ -1062,15 +1238,121 @@
     const header = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">MTMC / MAHE Exam Pattern &amp; PYQ Bank</h1>
-          <p class="page-sub">Grounded in KMC Manipal papers (2020–2024), MTMC FA-1 dossier &amp; official NMC CBME 2024 rules.</p>
+          <h1 class="page-title">Exam Analyzer, Blueprint &amp; PYQ Bank</h1>
+          <p class="page-sub">Upcoming exam planner + KMC Manipal papers (2020–2024) + official NMC CBME 2024 rules.</p>
         </div>
         <div class="seg-group">
-          <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQ Bank (1,240 Qs)</button>
-          <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Exam Blueprint</button>
+          <button class="seg-btn ${ui.examSub === "PLANNER" ? "active" : ""}" data-exsub="PLANNER">Upcoming (${ev.examAnalyses.length})</button>
+          <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQs (1,240)</button>
+          <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Blueprint</button>
         </div>
       </div>
     `;
+
+    if (ui.examSub === "PLANNER") {
+      return header + `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <span class="muted" style="font-size:12px;">Add your upcoming Sessional, FA, PCT, Viva or University paper — the engine analyzes your syllabus, matches KMC HOT PYQs, estimates your band &amp; tells you exactly what to read each day.</span>
+          <button class="btn btn-primary btn-sm" id="exAddBtn">+ Add Upcoming Exam</button>
+        </div>
+
+        ${ev.examAnalyses.length ? ev.examAnalyses.map((ea) => `
+          <div class="card" style="margin-bottom:12px;border-left:3px solid var(--${ea.exam.subject.toLowerCase()});">
+            <div class="card-head">
+              <div>
+                <div style="font-size:15px;font-weight:700;">${esc(ea.exam.name)}</div>
+                <div class="row-meta">
+                  ${subjBadge(ea.exam.subject)}
+                  <span class="badge">${esc(ea.exam.type)}</span>
+                  <span class="badge">${esc(ea.exam.date)}</span>
+                  <span class="badge ${ea.daysLeft < 0 ? "badge-cold" : ea.daysLeft <= 5 ? "badge-danger" : "badge-accent"}">${ea.daysLeft < 0 ? `${Math.abs(ea.daysLeft)}d ago` : ea.daysLeft === 0 ? "TODAY" : `${ea.daysLeft}d left`}</span>
+                  <span class="badge ${ea.risk.cls}">${esc(ea.risk.label)}</span>
+                </div>
+                ${ea.scopeNote ? `<div class="muted mono" style="font-size:10px;margin-top:3px;">${esc(ea.scopeNote)}</div>` : ""}
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <div style="text-align:right;">
+                  <div class="mono fw-700" style="font-size:22px;line-height:1;">${Math.round(ea.readiness)}%</div>
+                  <div class="mono muted" style="font-size:10px;">EST ${esc(ea.estBand)}</div>
+                </div>
+                <button class="btn btn-xs" data-edit-exam="${esc(ea.exam.id)}">Edit</button>
+              </div>
+            </div>
+
+            <div class="kpi-mini" style="margin-bottom:10px;">
+              <div class="kpi-cell" style="padding:8px;">
+                <div class="kpi-val" style="font-size:16px;">${ea.studiedPlus}/${ea.totalComps}</div>
+                <div class="kpi-lbl">CBME Studied+ (${ea.compPct}%)</div>
+              </div>
+              <div class="kpi-cell" style="padding:8px;">
+                <div class="kpi-val" style="font-size:16px;">${ea.hotDone}/${ea.hotTotal}</div>
+                <div class="kpi-lbl">HOT PYQs Done (${ea.pyqPct}%)</div>
+              </div>
+              <div class="kpi-cell" style="padding:8px;">
+                <div class="kpi-val" style="font-size:16px;">${ea.compsPerDay}/d</div>
+                <div class="kpi-lbl">CBME Pace (${ea.prepDays}d)</div>
+              </div>
+              <div class="kpi-cell" style="padding:8px;">
+                <div class="kpi-val" style="font-size:16px;">${ea.hotPerDay}/d</div>
+                <div class="kpi-lbl">HOT PYQ Pace</div>
+              </div>
+            </div>
+
+            ${ea.exam.notes ? `<div class="callout" style="margin-bottom:10px;">${esc(ea.exam.notes)}</div>` : ""}
+
+            <div class="grid grid-2" style="gap:12px;">
+              <div>
+                <div class="label" style="margin-bottom:6px;">Must Read First · High-Yield PYQs (${ea.mustReadPyqs.length})</div>
+                ${ea.mustReadPyqs.length ? `
+                  <div class="list-stack">
+                    ${ea.mustReadPyqs.slice(0, 6).map((p) => `
+                      <div class="row-item" style="padding:7px 9px;">
+                        <div class="row-main">
+                          <div style="font-size:12px;font-weight:600;">${esc(p.topic.topic)}</div>
+                          <div class="row-meta">
+                            <span class="badge ${p.topic.tier === "HOT" ? "badge-hot" : p.topic.tier === "WARM" ? "badge-warm" : "badge-cold"}">${p.topic.tier} ${p.topic.count}×</span>
+                            <span class="badge">${esc(p.topic.type)}</span>
+                            <span class="muted mono" style="font-size:10px;">${esc(Engine.PYQ_LABELS[p.level])}</span>
+                          </div>
+                        </div>
+                        <button class="btn btn-xs" data-ex-open-pyq="${esc(p.topic.topic)}" data-ex-pyq-subj="${ea.exam.subject}">Read</button>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `<div class="muted" style="font-size:12px;">All matched PYQs marked Ready, or pick PYQ chapters in Edit.</div>`}
+              </div>
+
+              <div>
+                <div class="label" style="margin-bottom:6px;">Core CBME Gaps To Clear (${ea.coreGaps.length})</div>
+                ${ea.coreGaps.length ? `
+                  <div class="list-stack">
+                    ${ea.coreGaps.slice(0, 6).map(({ comp, level }) => `
+                      <div class="row-item" style="padding:7px 9px;">
+                        <div class="row-main">
+                          <div style="font-size:12px;font-weight:600;"><span class="mono">${esc(comp.code)}</span> · ${esc(comp.topicTitle)}</div>
+                          <div class="muted" style="font-size:11.5px;">${esc(comp.description.slice(0, 95))}${comp.description.length > 95 ? "…" : ""}</div>
+                          <div class="row-meta">
+                            <span class="badge ${comp.core ? "" : "badge-cold"}">${comp.core ? "CORE" : "NON-CORE"}</span>
+                            <span class="badge ${level === 0 ? "badge-danger" : "badge-warn"}">L${level} ${Engine.MASTERY_LABELS[level]}</span>
+                          </div>
+                        </div>
+                        <button class="btn btn-xs" data-open-comp="${esc(comp.code)}">Open</button>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `<div class="callout callout-ok">All scoped competencies are Confident or Mastered (L3+)! Focus on timed LAQs.</div>`}
+              </div>
+            </div>
+          </div>
+        `).join("") : `
+          <div class="card" style="text-align:center;padding:30px;">
+            <div class="fw-700" style="margin-bottom:6px;">No upcoming exams added yet</div>
+            <div class="muted" style="font-size:12.5px;margin-bottom:14px;">Click below to add your next Sessional, FA, PCT, or Viva — use <strong>Select Taught So Far</strong> inside the form to build a syllabus instantly from your Oct–Dec 2026 class schedule!</div>
+            <button class="btn btn-primary" id="exEmptyAddBtn">+ Add First Upcoming Exam</button>
+          </div>
+        `}
+      `;
+    }
 
     if (ui.examSub === "BLUEPRINT") {
       return header + `
@@ -1414,6 +1696,32 @@
     if (dStudy) dStudy.onclick = openStudyLogModal;
     const dMarks = document.getElementById("dashLogMarks");
     if (dMarks) dMarks.onclick = () => openMarksModal();
+    const dAddEx = document.getElementById("dashAddExam");
+    if (dAddEx) dAddEx.onclick = () => openExamModal();
+    const dOpenPl = document.getElementById("dashOpenPlanner");
+    if (dOpenPl) dOpenPl.onclick = () => { ui.examSub = "PLANNER"; setTab("exam"); };
+
+    // Exam planner controls
+    const exAdd = document.getElementById("exAddBtn");
+    if (exAdd) exAdd.onclick = () => openExamModal();
+    const exEmptyAdd = document.getElementById("exEmptyAddBtn");
+    if (exEmptyAdd) exEmptyAdd.onclick = () => openExamModal();
+    document.querySelectorAll("[data-edit-exam]").forEach((btn) => {
+      btn.onclick = () => {
+        const entry = st.exams.find((x) => x.id === btn.getAttribute("data-edit-exam"));
+        if (entry) openExamModal(entry);
+      };
+    });
+    document.querySelectorAll("[data-ex-open-pyq]").forEach((btn) => {
+      btn.onclick = () => {
+        ui.examSub = "PYQS";
+        ui.pyqSubj = btn.getAttribute("data-ex-pyq-subj");
+        ui.pyqChap = "ALL";
+        ui.pyqTier = "ALL";
+        ui.pyqQuery = btn.getAttribute("data-ex-open-pyq");
+        render();
+      };
+    });
 
     document.querySelectorAll("[data-q-action]").forEach((btn) => {
       btn.onclick = () => {

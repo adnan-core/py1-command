@@ -202,6 +202,150 @@
     return { lvl: 1, label: "LVL 1 · Foundation Needed", cls: "badge-danger", verdict: "Early stage or high-risk gap. Pick the top 3 high-priority items below and knock them out daily." };
   }
 
+  /** Analyze a single upcoming exam: syllabus readiness, HOT/weak buckets & daily pacing. */
+  function analyzeExam(exam, data, state, refDate, schedIdx, subjectStats) {
+    const subj = exam.subject || "AN";
+    const daysLeft = daysBetween(refDate, exam.date);
+    const sComps = data.competencies.competencies.filter((c) => c.subject === subj);
+    const parsedCodes = new Set(parseCodesFromText(exam.codesText || ""));
+    const topicSet = new Set((exam.topicNums || []).map(Number));
+
+    // Match syllabus competencies (topic checkboxes + pasted code ranges)
+    let matchedComps = sComps.filter((c) => topicSet.has(c.topicNum) || parsedCodes.has(c.code));
+    // If user didn't restrict scope, default to all taught competencies so far in that subject (or all subject)
+    let scopeNote = "";
+    if (!matchedComps.length && !(exam.pyqChapters || []).length) {
+      const taught = sComps.filter((c) => {
+        const si = schedIdx?.map?.[c.code];
+        return si && (si.status === "taught" || si.status === "today");
+      });
+      matchedComps = taught.length ? taught : sComps;
+      scopeNote = taught.length ? `Auto-scoped to ${taught.length} taught competencies` : "Full subject syllabus";
+    }
+
+    // Mastery breakdown
+    let earned = 0, totalW = 0, mastered = 0, confidentPlus = 0, studiedPlus = 0, unseen = 0;
+    const coreGaps = [];
+    matchedComps.forEach((c) => {
+      const lv = state.mastery[c.code]?.level || 0;
+      const w = c.core ? 1.4 : 1.0;
+      earned += (lv / 4) * w;
+      totalW += w;
+      if (lv === 4) mastered++;
+      if (lv >= 3) confidentPlus++;
+      if (lv >= 2) studiedPlus++;
+      if (lv === 0) unseen++;
+      if (lv <= 2) coreGaps.push({ comp: c, level: lv });
+    });
+    coreGaps.sort((a, b) => {
+      if (a.comp.core !== b.comp.core) return a.comp.core ? -1 : 1;
+      if (a.level !== b.level) return a.level - b.level;
+      return a.comp.topicNum - b.comp.topicNum;
+    });
+    const compPct = totalW > 0 ? (earned / totalW) * 100 : 0;
+
+    // Match PYQ topics: explicit chapters if chosen, else keyword match from matched competencies
+    const pyqData = data.pyqs[subj];
+    const chosenChaps = new Set(exam.pyqChapters || []);
+    const mustReadPyqs = [];
+    const seenPyqKey = new Set();
+
+    if (pyqData) {
+      if (chosenChaps.size > 0) {
+        pyqData.chapters.forEach((ch) => {
+          if (!chosenChaps.has(ch.chapter)) return;
+          ch.topics.forEach((t) => {
+            const key = makePyqKey(subj, ch.chapter, t.topic);
+            const lv = state.pyqStatus[key]?.level || 0;
+            mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + (t.type.includes("LAQ") ? 4 : 0) });
+          });
+        });
+      } else {
+        // Match via topic titles of scoped competencies
+        const kwSet = new Set();
+        const stop = new Set(["general", "anatomy", "physiology", "biochemistry", "upper", "lower", "human", "system", "tract", "basic", "introduction", "applied", "clinical", "features", "concepts", "principles", "topic"]);
+        matchedComps.forEach((c) => {
+          c.topicTitle.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).forEach((w) => {
+            if (w.length >= 4 && !stop.has(w)) kwSet.add(w);
+          });
+        });
+        const kws = Array.from(kwSet);
+        pyqData.chapters.forEach((ch) => {
+          ch.topics.forEach((t) => {
+            const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
+            let hits = 0;
+            kws.forEach((k) => { if (hay.includes(k)) hits++; });
+            if (hits >= 1 && (t.tier === "HOT" || t.tier === "WARM" || hits >= 2)) {
+              const key = makePyqKey(subj, ch.chapter, t.topic);
+              if (!seenPyqKey.has(key)) {
+                seenPyqKey.add(key);
+                const lv = state.pyqStatus[key]?.level || 0;
+                mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + hits * 2 });
+              }
+            }
+          });
+        });
+      }
+    }
+
+    mustReadPyqs.sort((a, b) => b.score - a.score);
+    const hotTotal = mustReadPyqs.filter((p) => p.topic.tier === "HOT").length;
+    const hotDone = mustReadPyqs.filter((p) => p.topic.tier === "HOT" && p.level >= 2).length;
+    const pyqEarned = mustReadPyqs.reduce((a, p) => a + (p.level / 3) * (p.topic.tier === "HOT" ? 3 : p.topic.tier === "WARM" ? 2 : 1), 0);
+    const pyqTotW = mustReadPyqs.reduce((a, p) => a + (p.topic.tier === "HOT" ? 3 : p.topic.tier === "WARM" ? 2 : 1), 0);
+    const pyqPct = pyqTotW > 0 ? (pyqEarned / pyqTotW) * 100 : compPct;
+
+    // Historical marks factor for this subject
+    const pastMarksPct = subjectStats?.[subj]?.marks?.pct ?? null;
+    const readiness = Math.round((
+      pastMarksPct !== null
+        ? 0.45 * compPct + 0.30 * pyqPct + 0.25 * pastMarksPct
+        : 0.58 * compPct + 0.42 * pyqPct
+    ) * 10) / 10;
+
+    // Estimate realistic score band from current readiness
+    const estLow = Math.max(0, Math.min(95, Math.round(readiness - 6)));
+    const estHigh = Math.max(estLow + 5, Math.min(100, Math.round(readiness + 7)));
+
+    // Pacing math (aim to finish 2 days before exam when >= 4 days left)
+    const remainingComps = coreGaps.length;
+    const remainingHot = mustReadPyqs.filter((p) => p.topic.tier === "HOT" && p.level < 2);
+    const prepDays = daysLeft > 3 ? daysLeft - 2 : Math.max(1, daysLeft);
+    const compsPerDay = daysLeft >= 0 ? Math.ceil(remainingComps / prepDays) : remainingComps;
+    const hotPerDay = daysLeft >= 0 ? Math.ceil(remainingHot.length / prepDays) : remainingHot.length;
+
+    let risk = { label: "ON TRACK", cls: "badge-ok" };
+    if (daysLeft < 0) risk = { label: "PAST", cls: "badge-cold" };
+    else if (readiness < 45 && daysLeft <= 10) risk = { label: "CRITICAL", cls: "badge-danger" };
+    else if (readiness < 60 && daysLeft <= 14) risk = { label: "TIGHT", cls: "badge-warn" };
+    else if (compsPerDay > 8) risk = { label: "HEAVY LOAD", cls: "badge-warn" };
+
+    return {
+      exam,
+      daysLeft,
+      scopeNote,
+      totalComps: matchedComps.length,
+      mastered,
+      confidentPlus,
+      studiedPlus,
+      unseen,
+      compPct: Math.round(compPct),
+      pyqPct: Math.round(pyqPct),
+      hotTotal,
+      hotDone,
+      readiness,
+      estBand: `${estLow}–${estHigh}%`,
+      risk,
+      compsPerDay,
+      hotPerDay,
+      prepDays,
+      mustReadPyqs: mustReadPyqs.filter((p) => p.level < 3).slice(0, 10),
+      coreGaps: coreGaps.slice(0, 12),
+      remainingComps,
+      remainingHotCount: remainingHot.length,
+    };
+  }
+
   /** Full diagnostic evaluation for dashboard, subjects, weak-areas & action queue. */
   function evaluate(data, state) {
     const refDate = state.profile.refDate || global.PY1Store.todayISO();
@@ -338,6 +482,49 @@
 
     // 3. Build "What to Study Next" Action Queue
     const queue = [];
+
+    // 3.0 Upcoming exam analyses (highest urgency when exam <= 21 days away!)
+    const examAnalyses = (state.exams || [])
+      .map((ex) => analyzeExam(ex, data, state, refDate, schedIdx, subjectStats))
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+    const nextExam = examAnalyses.find((ea) => ea.daysLeft >= 0) || null;
+
+    examAnalyses
+      .filter((ea) => ea.daysLeft >= 0 && ea.daysLeft <= 21 && (ea.coreGaps.length || ea.mustReadPyqs.length))
+      .slice(0, 2)
+      .forEach((ea) => {
+        if (ea.mustReadPyqs[0]) {
+          const top = ea.mustReadPyqs[0];
+          queue.push({
+            id: `ex_pyq_${ea.exam.id}_${top.key}`,
+            priority: 112 - Math.min(20, ea.daysLeft),
+            kind: `EXAM IN ${ea.daysLeft}D · ${top.topic.tier} ${top.topic.count}×`,
+            kindCls: ea.daysLeft <= 5 ? "badge-danger" : "badge-hot",
+            subject: ea.exam.subject,
+            title: `${ea.exam.name}: ${top.topic.topic}`,
+            reason: `Readiness ${Math.round(ea.readiness)}% (est. ${ea.estBand}). Target ${ea.compsPerDay} CBME + ${ea.hotPerDay} HOT PYQ/day.`,
+            actionTab: "exam",
+            actionLabel: "Practice PYQ",
+            pyqSubj: ea.exam.subject,
+            pyqQuery: top.topic.topic,
+          });
+        }
+        if (ea.coreGaps[0]) {
+          const cg = ea.coreGaps[0].comp;
+          queue.push({
+            id: `ex_comp_${ea.exam.id}_${cg.code}`,
+            priority: 108 - Math.min(20, ea.daysLeft),
+            kind: `EXAM IN ${ea.daysLeft}D · ${cg.core ? "CORE" : "GAP"}`,
+            kindCls: "badge-warn",
+            subject: ea.exam.subject,
+            title: `${ea.exam.name}: ${cg.code} · ${cg.topicTitle}`,
+            reason: `${cg.description.slice(0, 105)}${cg.description.length > 105 ? "…" : ""}`,
+            actionTab: "competencies",
+            actionLabel: "Read Now",
+            targetCode: cg.code,
+          });
+        }
+      });
 
     // 3a. Weak tags from actual logged marks (highest real signal!)
     weakTags.slice(0, 4).forEach((wt) => {
@@ -527,6 +714,8 @@
       recentTaught: recentTaught.slice(0, 10),
       dueRevisions,
       advice,
+      examAnalyses,
+      nextExam,
       totalStudyMins7d: state.studyLog
         .filter((l) => daysBetween(l.date, refDate) >= 0 && daysBetween(l.date, refDate) < 7)
         .reduce((a, l) => a + l.minutes, 0),
@@ -546,6 +735,7 @@
     makePyqKey,
     makeSessionKey,
     findRelatedPyqs,
+    analyzeExam,
     evaluate,
   };
 })(window);
