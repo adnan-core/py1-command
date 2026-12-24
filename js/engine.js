@@ -27,6 +27,143 @@
     return type === "Practical" || type === "OSPE" || type === "Viva";
   }
 
+  /** Strict practical / DOAP / OSPE / Histology / Dissection competency matcher. */
+  function isPracticalCompetency(c) {
+    const tlm = String(c?.tlm || "").toLowerCase();
+    const ass = String(c?.assessment || "").toLowerCase();
+    const txt = `${c?.topicTitle || ""} ${c?.description || ""}`.toLowerCase();
+    return (
+      /\b(doap|practical|dissect|skill lab)\b/.test(tlm) ||
+      /\b(ospe|osce|practical|skill assessment|logbook)\b/.test(ass) ||
+      /\b(histolog|microscop|spotter|slide)\b/.test(txt)
+    );
+  }
+
+  function isHistologyCompetency(c) {
+    const txt = `${c?.topicTitle || ""} ${c?.description || ""}`.toLowerCase();
+    return /histolog|microscop|slide|spotter|stain/.test(txt);
+  }
+
+  /** Build 12-week (84-day) activity heatmap & 30-day subject balance from existing data. */
+  function buildHeatmapData(state, refDate, weeks) {
+    const w = weeks || 12;
+    const totalDays = w * 7;
+    const doneMap = state.todoDone || {};
+    const minsByDay = {};
+    const subjScore30 = { AN: 0, PY: 0, BC: 0 };
+
+    (state.studyLog || []).forEach((l) => {
+      if (!l.date) return;
+      minsByDay[l.date] = (minsByDay[l.date] || 0) + (Number(l.minutes) || 0);
+      const age = daysBetween(l.date, refDate);
+      if (age >= 0 && age < 30 && subjScore30[l.subject] !== undefined) {
+        subjScore30[l.subject] += Math.max(1, Math.round((Number(l.minutes) || 0) / 15));
+      }
+    });
+
+    Object.entries(doneMap).forEach(([date, entries]) => {
+      if (!entries || typeof entries !== "object") return;
+      const age = daysBetween(date, refDate);
+      if (age >= 0 && age < 30) {
+        Object.values(entries).forEach((rec) => {
+          if (rec?.done && subjScore30[rec.subject] !== undefined) subjScore30[rec.subject] += 1;
+        });
+      }
+    });
+
+    const cells = [];
+    let activeDays = 0;
+    let totalDone = 0;
+    let totalMins = 0;
+    for (let i = totalDays - 1; i >= 0; i--) {
+      const date = addDaysISO(refDate, -i);
+      const doneCnt = doneMap[date] ? Object.keys(doneMap[date]).length : 0;
+      const mins = minsByDay[date] || 0;
+      const score = doneCnt + Math.floor(mins / 20);
+      const level = score === 0 ? 0 : score <= 1 ? 1 : score <= 3 ? 2 : score <= 6 ? 3 : 4;
+      if (score > 0) activeDays++;
+      totalDone += doneCnt;
+      totalMins += mins;
+      cells.push({ date, doneCnt, mins, score, level, isRef: date === refDate });
+    }
+
+    const balTotal = subjScore30.AN + subjScore30.PY + subjScore30.BC;
+    const balance = SUBJECTS.map((s) => ({
+      subject: s,
+      name: SUBJ_NAMES[s],
+      score: subjScore30[s],
+      pct: balTotal > 0 ? Math.round((subjScore30[s] / balTotal) * 100) : 0,
+    }));
+
+    return { weeks: w, totalDays, activeDays, totalDone, totalMins, cells, balance, balTotal };
+  }
+
+  /** Export official calendar blocks + all manual FA/Viva/Sessional exams as RFC 5545 .ics text. */
+  function buildICS(calendar, exams) {
+    const pad = (n) => String(n).padStart(2, "0");
+    const compactDate = (iso) => String(iso || "").replace(/-/g, "");
+    const nextDayCompact = (iso) => compactDate(addDaysISO(iso, 1));
+    const escICS = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+    const now = new Date();
+    const dtStamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//PY1 Command//MTMC Batch B1//EN",
+      "CALSCALE:GREGORIAN",
+      "X-WR-CALNAME:PY1 Command — Exams & Academic Calendar",
+    ];
+
+    const seen = new Set();
+    const addEvent = (uid, summary, dtStart, dtEndExclusive, desc, withAlarm) => {
+      if (!dtStart || seen.has(uid)) return;
+      seen.add(uid);
+      lines.push("BEGIN:VEVENT");
+      lines.push(`UID:${uid}@py1-command`);
+      lines.push(`DTSTAMP:${dtStamp}`);
+      lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
+      lines.push(`DTEND;VALUE=DATE:${dtEndExclusive}`);
+      lines.push(`SUMMARY:${escICS(summary)}`);
+      if (desc) lines.push(`DESCRIPTION:${escICS(desc)}`);
+      if (withAlarm) {
+        lines.push("BEGIN:VALARM");
+        lines.push("TRIGGER:-P1D");
+        lines.push("ACTION:DISPLAY");
+        lines.push(`DESCRIPTION:${escICS("Tomorrow: " + summary)}`);
+        lines.push("END:VALARM");
+      }
+      lines.push("END:VEVENT");
+    };
+
+    ((calendar && calendar.blocks) || []).forEach((b) => {
+      if (!b.from || !b.to) return;
+      addEvent(
+        `cal_${b.id || b.from}`,
+        `[MTMC] ${b.label}`,
+        compactDate(b.from),
+        nextDayCompact(b.to),
+        b.note || b.duration || "",
+        b.kind === "EXAM" || b.kind === "VACATION"
+      );
+    });
+
+    (exams || []).forEach((ex) => {
+      if (!ex.date) return;
+      addEvent(
+        `ex_${ex.id || ex.date}`,
+        `[${ex.subject || "PY1"} ${ex.type || "Exam"}] ${ex.name}`,
+        compactDate(ex.date),
+        nextDayCompact(ex.date),
+        [ex.codesText, ex.notes].filter(Boolean).join(" — "),
+        true
+      );
+    });
+
+    lines.push("END:VCALENDAR");
+    return lines.join("\r\n");
+  }
+
   function daysBetween(isoA, isoB) {
     const a = new Date(isoA + "T00:00:00");
     const b = new Date(isoB + "T00:00:00");
@@ -47,9 +184,23 @@
     return { text: raw, isMerged: true, filtered: false };
   }
 
-  function parseCodesFromText(text) {
+  function compareCompCode(a, b) {
+    const ma = String(a).match(/^([A-Z]+)(\d+)\.(\d+)$/);
+    const mb = String(b).match(/^([A-Z]+)(\d+)\.(\d+)$/);
+    if (!ma || !mb) return String(a).localeCompare(String(b));
+    if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
+    if (Number(ma[2]) !== Number(mb[2])) return Number(ma[2]) - Number(mb[2]);
+    return Number(ma[3]) - Number(mb[3]);
+  }
+
+  /** Parse CBME codes flexibly (BC 15.1 == BC15.1 == BC-15.1, "to" ranges, cross-major ranges). */
+  function parseCodesFromText(text, validCodesList) {
     const found = new Set();
-    const t = String(text || "").replace(/[–—]/g, "-");
+    const t = String(text || "")
+      .replace(/[–—]/g, "-")
+      .replace(/\bto\b/gi, "-")
+      .replace(/\b(AN|PY|BC)\s*[:\-_]+\s*(\d)/gi, "$1 $2");
+    const validSet = Array.isArray(validCodesList) && validCodesList.length ? new Set(validCodesList) : null;
     const re = /\b(AN|PY|BC)\s*(\d+)\.(\d+)(?:\s*(?:[-,&/]|and)\s*(?:(?:\1\s*)?(\d+)\.)?(\d+))*/gi;
     let m;
     while ((m = re.exec(t)) !== null) {
@@ -59,17 +210,25 @@
       body.split(/\s*(?:,|&|\/|and)\s*/i).forEach((part) => {
         let p = part.trim().replace(new RegExp(`^${subj}\\s*`, "i"), "");
         if (!p) return;
-        const rm = p.match(/^(\d+)\.(\d+)\s*-\s*(?:(\d+)\.)?(\d+)$/);
+        const rm = p.match(new RegExp(`^(\\d+)\\.(\\d+)\\s*-\\s*(?:${subj}\\s*)?(?:(\\d+)\\.)?(\\d+)$`, "i"));
         if (rm) {
           const m1 = Number(rm[1]), n1 = Number(rm[2]);
           const m2 = rm[3] ? Number(rm[3]) : m1;
           const n2 = Number(rm[4]);
+          const startCode = `${subj}${m1}.${n1}`;
+          const endCode = `${subj}${m2}.${n2}`;
           curMajor = m2;
-          if (m1 === m2 && n2 >= n1 && n2 - n1 <= 15) {
+          if (m1 === m2 && n2 >= n1 && n2 - n1 <= 25) {
             for (let n = n1; n <= n2; n++) found.add(`${subj}${m1}.${n}`);
+          } else if (validCodesList && validCodesList.length) {
+            const expanded = validCodesList.filter(
+              (c) => c.startsWith(subj) && compareCompCode(c, startCode) >= 0 && compareCompCode(c, endCode) <= 0
+            );
+            if (expanded.length) expanded.forEach((c) => found.add(c));
+            else { found.add(startCode); found.add(endCode); }
           } else {
-            found.add(`${subj}${m1}.${n1}`);
-            found.add(`${subj}${m2}.${n2}`);
+            found.add(startCode);
+            found.add(endCode);
           }
           return;
         }
@@ -84,6 +243,65 @@
       });
     }
     return Array.from(found);
+  }
+
+  /** Extract meaningful medical topic keywords from free text after stripping codes & exam boilerplate. */
+  function extractTopicKeywords(text) {
+    const cleaned = String(text || "")
+      .replace(/[–—]/g, "-")
+      .replace(/\b(AN|PY|BC)\s*[:\-_]?\s*\d+\.\d+(?:\s*(?:[-,&/]|and|to)\s*(?:(?:AN|PY|BC)\s*)?(?:\d+\.)?\d+)*/gi, " ")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ");
+    const stop = new Set([
+      "exam", "test", "sessional", "first", "second", "third", "final", "mock", "internal",
+      "theory", "practical", "practicals", "viva", "voce", "ospe", "doap", "epad", "paper",
+      "part", "block", "batch", "unit", "chapter", "topic", "topics", "syllabus", "notes",
+      "focus", "based", "questions", "question", "mcqs", "mcq", "saqs", "saq", "laqs", "laq",
+      "marks", "mark", "clinical", "cases", "case", "official", "mtmc", "academic", "calendar",
+      "auto", "scoped", "taught", "competencies", "until", "refine", "general", "basic",
+      "introduction", "applied", "features", "concepts", "principles", "anatomy", "physiology",
+      "biochemistry", "medicine", "community", "with", "from", "into", "about", "that", "this",
+      "your", "only", "days", "mins", "hour", "hours", "week", "date", "time", "revision",
+      "and", "the", "for", "are", "all", "not", "but", "has", "have", "will", "you", "can",
+      "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+      "january", "february", "march", "april", "june", "july", "august", "september",
+      "october", "november", "december", "2026", "2027", "mbbs", "cbme", "phase", "year",
+    ]);
+    const words = cleaned.split(/\s+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !stop.has(w));
+    const SYN = {
+      enzymology: ["enzyme", "enzymes"],
+      enzyme: ["enzyme", "enzymes"],
+      cardiology: ["cardiac", "cardiovascular", "heart"],
+      cardiac: ["cardiac", "heart"],
+      hematology: ["blood", "hemat", "haem", "heme"],
+      haematology: ["blood", "hemat", "haem", "heme"],
+      osteology: ["bone", "bones", "clavicle", "humerus", "femur", "vertebra"],
+      myology: ["muscle", "muscles"],
+      embryology: ["development", "embryo", "fetal", "foetal"],
+      histology: ["microscop", "tissue", "epithel"],
+      metabolism: ["metabol"],
+      metabolic: ["metabol"],
+      vitamins: ["vitamin"],
+      enzymes: ["enzyme"],
+      lipids: ["lipid"],
+      proteins: ["protein"],
+      carbohydrates: ["carbohydrate", "glucose", "glyco"],
+      neurology: ["nerve", "nervous", "neural", "brain", "spinal"],
+      respiratory: ["respirat", "lung", "pulmon"],
+      renal: ["renal", "kidney", "nephron", "urine"],
+      endocrine: ["endocrin", "hormon", "thyroid", "pituitar", "adrenal"],
+      genetics: ["gene", "genetic", "dna", "rna", "nucleic"],
+    };
+    const expanded = new Set();
+    words.forEach((w) => {
+      expanded.add(w);
+      if (SYN[w]) SYN[w].forEach((s) => expanded.add(s));
+      // Light stem for common suffixes (plural / -ology / -tion)
+      if (w.length >= 6 && w.endsWith("ology")) expanded.add(w.slice(0, -5));
+      else if (w.length >= 5 && w.endsWith("ies")) expanded.add(w.slice(0, -3) + "y");
+      else if (w.length >= 5 && w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us") && !w.endsWith("is")) expanded.add(w.slice(0, -1));
+    });
+    return Array.from(expanded);
   }
 
   function makePyqKey(subj, chapter, topic) {
@@ -202,17 +420,184 @@
     return { lvl: 1, label: "LVL 1 · Foundation Needed", cls: "badge-danger", verdict: "Early stage or high-risk gap. Pick the top 3 high-priority items below and knock them out daily." };
   }
 
-  /** Analyze a single upcoming exam: syllabus readiness, HOT/weak buckets & daily pacing. */
+  /** Level-based spaced-repetition interval in days (SM-2 style: L1=1d, L2=3d, L3=7d, L4=21d/14d). */
+  function recallIntervalDays(level, isUrgentSubj) {
+    if (level <= 0) return 0;
+    if (level === 1) return 1;
+    if (level === 2) return 3;
+    if (level === 3) return isUrgentSubj ? 5 : 7;
+    return isUrgentSubj ? 14 : 21;
+  }
+
+  function addDaysISO(iso, deltaDays) {
+    const dt = new Date(iso + "T00:00:00");
+    dt.setDate(dt.getDate() + deltaDays);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
+  /** Build a day-by-day Vacation -> Next Sessional Sprint Plan ending 1 day before the target exam. */
+  function buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar) {
+    const calBlocks = (data.calendar && Array.isArray(data.calendar.blocks)) ? data.calendar.blocks : [];
+    const exams = (state.exams || [])
+      .filter((e) => e.date > refDate)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const targetExam =
+      exams.find((e) => e.type === "Sessional" && daysBetween(refDate, e.date) <= 90) ||
+      exams.find((e) => daysBetween(refDate, e.date) <= 90) ||
+      null;
+    const endDate = targetExam ? addDaysISO(targetExam.date, -1) : addDaysISO(refDate, 13);
+    const totalDays = Math.max(1, Math.min(35, daysBetween(refDate, endDate) + 1));
+
+    // Pool: unfinished Block 1 taught backlog (Core first) + weak HOT PYQs + 1W ahead projected items
+    const comps = data.competencies.competencies;
+    const backlogPool = comps
+      .filter((c) => {
+        const si = schedIdx.map[c.code];
+        return si && (si.status === "taught" || si.status === "today") && ((state.mastery[c.code]?.level) || 0) <= 1;
+      })
+      .sort((a, b) => {
+        const ra = subjectStats[a.subject]?.readiness ?? 50;
+        const rb = subjectStats[b.subject]?.readiness ?? 50;
+        if (a.core !== b.core) return a.core ? -1 : 1;
+        return ra - rb;
+      });
+
+    const aheadPool = (aheadRadar?.items || [])
+      .filter((x) => x.level < 2 && !backlogPool.some((b) => b.code === x.comp.code))
+      .map((x) => x.comp);
+
+    const hotPool = [];
+    SUBJECTS.forEach((subj) => {
+      (data.pyqs[subj]?.chapters || []).forEach((ch) => {
+        ch.topics.forEach((t) => {
+          if (t.tier !== "HOT") return;
+          const key = makePyqKey(subj, ch.chapter, t.topic);
+          if (((state.pyqStatus[key]?.level) || 0) >= 2) return;
+          hotPool.push({ subj, chapter: ch.chapter, topic: t, key });
+        });
+      });
+    });
+    hotPool.sort((a, b) => b.topic.count - a.topic.count);
+
+    // Build day slots & reserve the final 3 days (when >= 6 days left) for Revision & Mocks
+    const mockDays = totalDays >= 6 ? 3 : totalDays >= 3 ? 1 : 0;
+    const prepDays = Math.max(1, totalDays - mockDays);
+    const days = [];
+    for (let i = 0; i < totalDays; i++) {
+      const date = addDaysISO(refDate, i);
+      const isVac = calBlocks.some((b) => (b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY") && date >= b.from && date <= b.to);
+      const isMock = i >= prepDays;
+      days.push({
+        date,
+        phase: isMock ? "MOCK / REV" : isVac ? "VACATION" : "CLASS + PREP",
+        phaseCls: isMock ? "badge-danger" : isVac ? "badge-warn" : "badge-accent",
+        weight: isMock ? 0 : isVac ? 1.5 : 1.0,
+        comps: [],
+        pyqs: [],
+        mockNote: isMock
+          ? (i === totalDays - 3 ? "AN Mock + Diagrams / Relations" : i === totalDays - 2 ? "PY Mock + Flowcharts / Curves" : "BC Mock + Pathways & Final Pass")
+          : "",
+      });
+    }
+
+    // Distribute backlog + ahead competencies weighted across vacation (1.5x) vs class days (1.0x)
+    const studyComps = [...backlogPool.slice(0, 60), ...aheadPool.slice(0, 12)];
+    const wSum = days.reduce((a, d) => a + d.weight, 0) || 1;
+    let cIdx = 0;
+    let pIdx = 0;
+    days.forEach((d, i) => {
+      if (d.weight === 0) return;
+      const share = Math.round((d.weight / wSum) * studyComps.length);
+      const count = i === prepDays - 1 ? Math.max(0, studyComps.length - cIdx) : Math.max(0, Math.min(8, share));
+      d.comps = studyComps.slice(cIdx, cIdx + count);
+      cIdx += d.comps.length;
+      const pqCount = d.phase === "VACATION" ? 2 : 1;
+      if (pIdx < hotPool.length) {
+        d.pyqs = hotPool.slice(pIdx, pIdx + pqCount);
+        pIdx += d.pyqs.length;
+      }
+    });
+
+    return {
+      targetName: targetExam ? targetExam.name : "Upcoming Revision Sprint",
+      targetDate: targetExam ? targetExam.date : endDate,
+      daysUntil: targetExam ? daysBetween(refDate, targetExam.date) : totalDays,
+      totalDays,
+      prepDays,
+      mockDays,
+      totalBacklogQueued: studyComps.length,
+      totalHotQueued: Math.min(hotPool.length, pIdx),
+      overflowBacklog: Math.max(0, backlogPool.length - 60),
+      days,
+    };
+  }
+
+  /** Analyze a single upcoming exam: smart hybrid matching (topics, codes, ranges & keywords). */
   function analyzeExam(exam, data, state, refDate, schedIdx, subjectStats) {
     const subj = exam.subject || "AN";
     const daysLeft = daysBetween(refDate, exam.date);
     const sComps = data.competencies.competencies.filter((c) => c.subject === subj);
-    const parsedCodes = new Set(parseCodesFromText(exam.codesText || ""));
+    const allValidCodes = sComps.map((c) => c.code);
+    const validCodeSet = new Set(allValidCodes);
+    const anyValidSet = new Set(data.competencies.competencies.map((c) => c.code));
+
+    // Combine codes from codesText, name, and notes (normalizes BC 15.1 == BC15.1, expands ranges)
+    const combinedCodeInput = [exam.codesText || "", exam.name || "", exam.notes || ""].join(" , ");
+    const parsedCodesList = parseCodesFromText(combinedCodeInput, allValidCodes);
+    const parsedCodes = new Set(parsedCodesList.filter((c) => validCodeSet.has(c)));
+    const unmatchedCodes = parsedCodesList.filter((c) => !anyValidSet.has(c));
+
+    // Explicit CBME topic checkboxes
     const topicSet = new Set((exam.topicNums || []).map(Number));
 
-    // Match syllabus competencies (topic checkboxes + pasted code ranges)
-    let matchedComps = sComps.filter((c) => topicSet.has(c.topicNum) || parsedCodes.has(c.code));
-    // If user didn't restrict scope, default to all taught competencies so far in that subject (or all subject)
+    // Plain-text topic keywords from codesText (highest signal), name, and notes
+    const directKw = extractTopicKeywords(exam.codesText || "");
+    const titleKw = extractTopicKeywords(exam.name || "");
+    const noteKw = extractTopicKeywords(exam.notes || "");
+    const userKeywords = Array.from(new Set([...directKw, ...titleKw, ...noteKw]));
+
+    // Match CBME competencies via ALL signals combined
+    const matchedMap = new Map();
+    const matchReasons = [];
+    if (topicSet.size > 0) matchReasons.push(`${topicSet.size} topic(s)`);
+    if (parsedCodes.size > 0) matchReasons.push(`${parsedCodes.size} code(s)`);
+
+    sComps.forEach((c) => {
+      if (topicSet.has(c.topicNum) || parsedCodes.has(c.code)) {
+        matchedMap.set(c.code, c);
+      }
+    });
+
+    // Keyword match against CBME topicTitle & description when user typed topic names
+    let kwCompHits = 0;
+    if (userKeywords.length > 0) {
+      // Score matches: require >= 1 hit on topicTitle OR >= 2 hits across topicTitle + description
+      sComps.forEach((c) => {
+        if (matchedMap.has(c.code)) return;
+        const titleHay = c.topicTitle.toLowerCase();
+        const descHay = c.description.toLowerCase();
+        let titleHits = 0;
+        let descHits = 0;
+        directKw.forEach((k) => {
+          if (titleHay.includes(k)) titleHits += 2;
+          else if (descHay.includes(k)) descHits += 1;
+        });
+        [...titleKw, ...noteKw].forEach((k) => {
+          if (titleHay.includes(k)) titleHits += 1;
+          else if (descHay.includes(k)) descHits += 1;
+        });
+        if (titleHits >= 1 || descHits >= 2 || (directKw.length > 0 && descHits >= 1)) {
+          matchedMap.set(c.code, c);
+          kwCompHits++;
+        }
+      });
+      if (kwCompHits > 0) {
+        const preview = (directKw.length ? directKw : userKeywords).slice(0, 3).join(", ");
+        matchReasons.push(`keywords: "${preview}"`);
+      }
+    }
+
+    let matchedComps = Array.from(matchedMap.values());
     let scopeNote = "";
     if (!matchedComps.length && !(exam.pyqChapters || []).length) {
       const taught = sComps.filter((c) => {
@@ -244,9 +629,10 @@
     });
     const compPct = totalW > 0 ? (earned / totalW) * 100 : 0;
 
-    // Match PYQ topics: explicit chapters if chosen, else keyword match from matched competencies
+    // Match PYQ topics: explicit chapters + direct user keywords + competency topic keywords
     const pyqData = data.pyqs[subj];
     const chosenChaps = new Set(exam.pyqChapters || []);
+    if (chosenChaps.size > 0) matchReasons.push(`${chosenChaps.size} PYQ chapter(s)`);
     const mustReadPyqs = [];
     const seenPyqKey = new Set();
 
@@ -256,12 +642,32 @@
           if (!chosenChaps.has(ch.chapter)) return;
           ch.topics.forEach((t) => {
             const key = makePyqKey(subj, ch.chapter, t.topic);
+            seenPyqKey.add(key);
             const lv = state.pyqStatus[key]?.level || 0;
             mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + (t.type.includes("LAQ") ? 4 : 0) });
           });
         });
-      } else {
-        // Match via topic titles of scoped competencies
+      }
+      // Also match PYQs using direct typed keywords (even if chapters aren't checked)
+      if (userKeywords.length > 0 && chosenChaps.size === 0) {
+        pyqData.chapters.forEach((ch) => {
+          ch.topics.forEach((t) => {
+            const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
+            let hits = 0;
+            userKeywords.forEach((k) => { if (hay.includes(k)) hits += directKw.includes(k) ? 2 : 1; });
+            if (hits >= 2 || (hits >= 1 && (directKw.length > 0 || t.tier === "HOT"))) {
+              const key = makePyqKey(subj, ch.chapter, t.topic);
+              if (!seenPyqKey.has(key)) {
+                seenPyqKey.add(key);
+                const lv = state.pyqStatus[key]?.level || 0;
+                mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 32 : t.tier === "WARM" ? 17 : 6) + t.count * 4 + (3 - lv) * 5 + hits * 4 });
+              }
+            }
+          });
+        });
+      }
+      // Fill with matched-competency topic titles if still empty or no explicit chapters chosen
+      if (chosenChaps.size === 0 && matchedComps.length > 0 && mustReadPyqs.length < 4) {
         const kwSet = new Set();
         const stop = new Set(["general", "anatomy", "physiology", "biochemistry", "upper", "lower", "human", "system", "tract", "basic", "introduction", "applied", "clinical", "features", "concepts", "principles", "topic"]);
         matchedComps.forEach((c) => {
@@ -287,6 +693,10 @@
         });
       }
     }
+
+    const matchSummary = matchReasons.length
+      ? `Matched via ${matchReasons.join(" + ")} · ${matchedComps.length} CBME · ${mustReadPyqs.length} PYQ topic(s)`
+      : scopeNote;
 
     mustReadPyqs.sort((a, b) => b.score - a.score);
     const hotTotal = mustReadPyqs.filter((p) => p.topic.tier === "HOT").length;
@@ -324,6 +734,8 @@
       exam,
       daysLeft,
       scopeNote,
+      matchSummary,
+      unmatchedCodes,
       totalComps: matchedComps.length,
       mastered,
       confidentPlus,
@@ -593,10 +1005,12 @@
       return 70;
     }
 
-    examAnalyses
-      .filter((ea) => ea.daysLeft >= 0 && ea.daysLeft <= 45 && (ea.coreGaps.length || ea.mustReadPyqs.length))
-      .slice(0, 3)
-      .forEach((ea) => {
+    // Always include EVERY urgent exam due within <= 14 days (no 3-exam cap!),
+    // plus up to 3 soonest exams in the 15-45 day window.
+    const examsWithWork = examAnalyses.filter((ea) => ea.daysLeft >= 0 && ea.daysLeft <= 45 && (ea.coreGaps.length || ea.mustReadPyqs.length));
+    const urgentExams = examsWithWork.filter((ea) => ea.daysLeft <= 14);
+    const laterExams = examsWithWork.filter((ea) => ea.daysLeft > 14).slice(0, 3);
+    [...urgentExams, ...laterExams].forEach((ea) => {
         const base = examUrgencyBase(ea.daysLeft);
         const dayTag = ea.daysLeft === 0 ? "TODAY" : ea.daysLeft === 1 ? "TOMORROW" : `IN ${ea.daysLeft}D`;
         const pyqTake = ea.daysLeft <= 3 ? 2 : 1;
@@ -612,6 +1026,7 @@
             reason: `Readiness ${Math.round(ea.readiness)}% (est. ${ea.estBand}). Pace: ${ea.compsPerDay} CBME + ${ea.hotPerDay} HOT PYQ/day.`,
             actionTab: "exam",
             actionLabel: "PYQ",
+            pyqKey: top.key,
             pyqSubj: ea.exam.subject,
             pyqQuery: top.topic.topic,
           });
@@ -778,30 +1193,38 @@
         reason: `Asked ${h.topic.count} times in KMC/MAHE exams (${h.topic.type}). ${h.topic.questions[0]?.text?.slice(0, 95) || "Practice structured answer."}…`,
         actionTab: "exam",
         actionLabel: "PYQ",
+        pyqKey: h.key,
         pyqSubj: h.subj,
         pyqQuery: h.topic.topic,
       });
     });
 
-    // 4. Stale revisions (studied >= 10 days ago and level 1..3)
+    // 4. Smart spaced-repetition revisions (L1=1d, L2=3d, L3=7d/5d, L4=21d/14d)
     const dueRevisions = Object.entries(state.mastery)
-      .filter(([_, v]) => v.level >= 1 && v.level <= 3 && v.revisedAt && daysBetween(v.revisedAt, refDate) >= 10)
-      .map(([code, v]) => ({ code, age: daysBetween(v.revisedAt, refDate), level: v.level }))
-      .sort((a, b) => b.age - a.age)
-      .slice(0, 6);
+      .filter(([_, v]) => v.level >= 1 && v.revisedAt)
+      .map(([code, v]) => {
+        const subj = code.slice(0, 2);
+        const urgentSubj = !!(subjectStats[subj]?.passRisk);
+        const interval = recallIntervalDays(v.level, urgentSubj);
+        const age = daysBetween(v.revisedAt, refDate);
+        return { code, age, level: v.level, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
+      })
+      .filter((r) => r.age >= r.interval)
+      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
+      .slice(0, 8);
 
-    dueRevisions.slice(0, 2).forEach((r) => {
+    dueRevisions.slice(0, 3).forEach((r) => {
       const comp = comps.find((c) => c.code === r.code);
       if (!comp) return;
       queue.push({
         id: `rev_${r.code}`,
-        priority: 72 + Math.min(18, Math.floor((r.age - 10) / 2)) + (isVacation ? 4 : 0),
+        priority: 74 + Math.min(20, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
         category: "REVISION",
-        kind: `REV DUE · ${r.age}D AGO`,
-        kindCls: "badge-cold",
+        kind: `REV DUE · L${r.level} (${r.age}D/${r.interval}D)`,
+        kindCls: r.ratio >= 2 ? "badge-warn" : "badge-cold",
         subject: comp.subject,
         title: `Revise ${r.code} · ${comp.topicTitle}`,
-        reason: `Last revised ${r.age} days ago (currently L${r.level} ${MASTERY_LABELS[r.level]}). Quick recall locks it into long-term memory.`,
+        reason: `Smart recall (${MASTERY_LABELS[r.level]} interval: ${r.interval}d). Last revised ${r.age}d ago — overdue by ${r.overdue}d.`,
         actionTab: "competencies",
         actionLabel: "Revise",
         targetCode: r.code,
@@ -848,6 +1271,10 @@
         kindCls: "badge-ok",
         title: rec.title || custom?.title || id,
         reason: "Completed earlier today.",
+        targetCode: rec.targetCode || "",
+        pyqKey: rec.pyqKey || "",
+        pyqSubj: rec.pyqSubj || "",
+        pyqQuery: rec.pyqQuery || "",
         done: true,
         doneAt: rec.doneAt || "",
         priority: 0,
@@ -952,6 +1379,9 @@
       advice.push({ cls: "callout", text: `No marks logged yet. Add your FA-1, viva, PCT, or self-quiz scores under "Marks & Judge" to activate score-calibrated readiness judging.` });
     }
 
+    const sprintPlan = buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar);
+    const heatmap = buildHeatmapData(state, refDate, 12);
+
     return {
       refDate,
       batch,
@@ -959,6 +1389,8 @@
       vmPref,
       calendarStatus,
       aheadRadar,
+      sprintPlan,
+      heatmap,
       priorityReason,
       overallScore,
       overallTier,
@@ -990,7 +1422,13 @@
     PYQ_LABELS,
     ASSESS_WEIGHTS,
     isPracticalType,
+    isPracticalCompetency,
+    isHistologyCompetency,
+    buildHeatmapData,
+    buildICS,
     daysBetween,
+    addDaysISO,
+    recallIntervalDays,
     extractBatchText,
     parseCodesFromText,
     makePyqKey,

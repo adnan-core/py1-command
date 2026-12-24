@@ -20,6 +20,7 @@
     compSubj: "AN",
     compTopic: "ALL",
     compCore: "ALL",
+    compMode: "ALL", // ALL | PRAC | HISTO
     compSched: "ALL",
     compStatus: "ALL",
     compQuery: "",
@@ -118,8 +119,132 @@
     };
   }
 
+  let activeTimerId = null;
+
   function closeModal() {
+    if (activeTimerId) { clearInterval(activeTimerId); activeTimerId = null; }
     document.getElementById("modalHost").innerHTML = "";
+  }
+
+  function downloadICS() {
+    const ics = Engine.buildICS(ui.data.calendar, Store.get().exams);
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `py1-command-calendar-${Store.todayISO()}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Exported .ics calendar with exam reminders");
+  }
+
+  function openPyqTimerModal(subj, chapter, topicObj, key, defaultMins) {
+    const totalSecInit = (defaultMins || 10) * 60;
+    let remaining = totalSecInit;
+    let running = false;
+
+    const fmt = (sec) => `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    const qText = topicObj.questions?.[0]?.text || `Write a structured exam answer on: ${topicObj.topic}`;
+
+    const body = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        ${subjBadge(subj)}
+        <span class="badge ${topicObj.tier === "HOT" ? "badge-hot" : topicObj.tier === "WARM" ? "badge-warm" : "badge-cold"}">${esc(topicObj.tier)} ${topicObj.count}×</span>
+        <span class="badge">${esc(topicObj.type)}</span>
+        <span class="muted mono" style="font-size:10.5px;">${esc(chapter)}</span>
+      </div>
+      <div class="callout" style="font-size:12.5px;"><strong>${esc(topicObj.topic)}</strong><div class="text-2" style="margin-top:4px;">${esc(qText)}</div></div>
+      <div class="timer-face" id="pyqTimerFace">${fmt(remaining)}</div>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="pyqTimerStartBtn">Start</button>
+        <button class="btn btn-sm" id="pyqTimerResetBtn">Reset</button>
+        <button class="btn btn-xs" data-pt-mins="7">7m SAQ</button>
+        <button class="btn btn-xs" data-pt-mins="15">15m LAQ</button>
+      </div>
+      <div>
+        <div class="label">Self-Rubric Checklist (25% each)</div>
+        <div class="list-stack" style="gap:6px;">
+          <label class="check-row" style="font-size:12px;"><input type="checkbox" class="pt-rub"> Core definition / classification / structure covered</label>
+          <label class="check-row" style="font-size:12px;"><input type="checkbox" class="pt-rub"> Neat labelled diagram / flowchart / graph drawn</label>
+          <label class="check-row" style="font-size:12px;"><input type="checkbox" class="pt-rub"> Clinical / applied correlation included</label>
+          <label class="check-row" style="font-size:12px;"><input type="checkbox" class="pt-rub"> Finished clearly within time limit</label>
+        </div>
+      </div>
+      <label class="check-row" style="font-size:11.5px;color:var(--muted);">
+        <input type="checkbox" id="ptAlsoMark"> Also record score as a Self-Quiz mark (optional)
+      </label>
+    `;
+    openModal(`Timed Answer Practice · ${subj}`, body, `
+      <button class="btn" id="ptCancelBtn">Close</button>
+      <button class="btn btn-primary" id="ptFinishBtn">Finish &amp; Log</button>
+    `);
+
+    const face = document.getElementById("pyqTimerFace");
+    const startBtn = document.getElementById("pyqTimerStartBtn");
+    const updateFace = () => {
+      face.textContent = fmt(remaining);
+      face.classList.toggle("is-low", remaining <= 60);
+    };
+    startBtn.onclick = () => {
+      if (running) {
+        clearInterval(activeTimerId);
+        activeTimerId = null;
+        running = false;
+        startBtn.textContent = "Resume";
+      } else {
+        running = true;
+        startBtn.textContent = "Pause";
+        activeTimerId = setInterval(() => {
+          if (remaining > 0) { remaining--; updateFace(); }
+          else {
+            clearInterval(activeTimerId);
+            activeTimerId = null;
+            running = false;
+            startBtn.textContent = "Done";
+            toast("Time is up! Grade yourself below.");
+          }
+        }, 1000);
+      }
+    };
+    document.getElementById("pyqTimerResetBtn").onclick = () => {
+      if (activeTimerId) { clearInterval(activeTimerId); activeTimerId = null; }
+      running = false;
+      remaining = totalSecInit;
+      startBtn.textContent = "Start";
+      updateFace();
+    };
+    document.querySelectorAll("[data-pt-mins]").forEach((b) => {
+      b.onclick = () => {
+        if (activeTimerId) { clearInterval(activeTimerId); activeTimerId = null; }
+        running = false;
+        remaining = Number(b.getAttribute("data-pt-mins")) * 60;
+        startBtn.textContent = "Start";
+        updateFace();
+      };
+    });
+    document.getElementById("ptCancelBtn").onclick = closeModal;
+    document.getElementById("ptFinishBtn").onclick = () => {
+      const checked = document.querySelectorAll(".pt-rub:checked").length;
+      const pct = checked * 25;
+      const elapsedMins = Math.max(5, Math.round((totalSecInit - remaining) / 60) || Math.round(totalSecInit / 60));
+      Store.addStudyLog(elapsedMins, subj, `Timed PYQ: ${topicObj.topic} (${pct}%)`);
+      const nextLv = pct >= 75 ? 3 : pct >= 50 ? 2 : 1;
+      Store.setPyqStatus(key, nextLv);
+      if (document.getElementById("ptAlsoMark").checked) {
+        Store.upsertMark({
+          subject: subj,
+          type: "Self-Quiz",
+          title: `PYQ Drill: ${topicObj.topic}`,
+          obtained: checked,
+          max: 4,
+          topicTags: [chapter, topicObj.topic],
+          notes: `Timed practice (${elapsedMins}m) — self-rubric ${pct}%`,
+        });
+      }
+      toast(`Logged ${elapsedMins}m · PYQ → ${Engine.PYQ_LABELS[nextLv]} (${pct}%)`);
+      closeModal();
+      render();
+    };
   }
 
   /* -----------------------------------------------------------------------
@@ -158,7 +283,12 @@
         </div>
       </div>
       <div>
-        <div class="label">Your Mastery Level ${m.revisedAt ? `· Last updated ${esc(m.revisedAt)}` : ""}</div>
+        <div class="label">Your Mastery Level ${m.revisedAt ? `· Last updated ${esc(m.revisedAt)}` : ""}${m.level >= 1 && m.revisedAt ? (() => {
+          const isRisk = !!evalRes.subjectStats[comp.subject]?.passRisk;
+          const iv = Engine.recallIntervalDays(m.level, isRisk);
+          const dueIn = iv - Engine.daysBetween(m.revisedAt, evalRes.refDate);
+          return ` · ${dueIn <= 0 ? `Recall overdue by ${Math.abs(dueIn)}d` : `Next recall in ${dueIn}d`} (${iv}d interval)`;
+        })() : ""}</div>
         <div class="mastery-strip" id="modalMasteryStrip">
           ${Engine.MASTERY_LABELS.map((lbl, i) => `
             <button class="m-btn lvl-${i} ${m.level === i ? "active" : ""}" data-mlvl="${i}">${i} ${lbl}</button>
@@ -567,12 +697,39 @@
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-primary btn-sm" id="btnOpenSyncFromSet">Cloud Sync (Supabase)</button>
+        <button class="btn btn-sm" id="btnSaveSnapNow">Save Snapshot Now</button>
+        <button class="btn btn-sm" id="btnExportIcsSet">Export .ics Calendar</button>
         <button class="btn" id="btnExportJson">Export Backup JSON</button>
         <label class="btn" style="cursor:pointer;">
           Import Backup JSON
           <input type="file" accept="application/json" id="inpImportJson" class="hidden">
         </label>
         <button class="btn btn-danger" id="btnResetAll" style="margin-left:auto;">Reset All Data</button>
+      </div>
+
+      <div>
+        <div class="label">Rollback Snapshots (Auto-saved before cloud pull / import / reset · last 3)</div>
+        ${(() => {
+          const snaps = Store.getSnapshots();
+          if (!snaps.length) return `<div class="muted" style="font-size:12px;">No snapshots yet. Click <strong>Save Snapshot Now</strong> or one is saved automatically before any cloud pull/import.</div>`;
+          return `
+            <div class="table-wrap">
+              <table class="bbs">
+                <thead><tr><th>Saved</th><th>Reason</th><th>Data</th><th></th></tr></thead>
+                <tbody>
+                  ${snaps.map((sn) => `
+                    <tr>
+                      <td class="mono" style="white-space:nowrap;font-size:11px;">${esc(new Date(sn.at).toLocaleString("en-IN"))}</td>
+                      <td style="font-size:11.5px;">${esc(sn.reason)}</td>
+                      <td class="mono muted" style="font-size:10.5px;white-space:nowrap;">${sn.summary.masteryCount}C · ${sn.summary.marksCount}M · ${sn.summary.examsCount}E</td>
+                      <td><button class="btn btn-xs" data-restore-snap="${esc(sn.id)}">Restore</button></td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        })()}
       </div>
     `;
     openModal("Settings, Attendance & Backup", body, `
@@ -627,13 +784,31 @@
       reader.readAsText(file);
     };
     document.getElementById("btnResetAll").onclick = () => {
-      if (confirm("Erase all local marks, mastery ratings, attendance, and notes?")) {
+      if (confirm("Erase all local marks, mastery ratings, attendance, and notes? (An automatic rollback snapshot will be saved first.)")) {
         Store.resetAll();
-        toast("All local data reset");
+        toast("All local data reset (rollback snapshot saved)");
         closeModal();
         render();
       }
     };
+    const snapNowBtn = document.getElementById("btnSaveSnapNow");
+    if (snapNowBtn) snapNowBtn.onclick = () => {
+      Store.saveSnapshot("Manual snapshot");
+      toast("Rollback snapshot saved");
+      openSettingsModal();
+    };
+    const icsSetBtn = document.getElementById("btnExportIcsSet");
+    if (icsSetBtn) icsSetBtn.onclick = downloadICS;
+    document.querySelectorAll("[data-restore-snap]").forEach((btn) => {
+      btn.onclick = () => {
+        if (confirm("Restore this snapshot? Your current state will also be saved as a rollback snapshot first.")) {
+          Store.restoreSnapshot(btn.getAttribute("data-restore-snap"));
+          toast("Snapshot restored");
+          closeModal();
+          render();
+        }
+      };
+    });
   }
 
   function openExamModal(existing) {
@@ -708,8 +883,9 @@
         </div>
       </div>
       <div>
-        <label class="label" for="exCodes">Specific Competency Codes (optional)</label>
-        <input class="input mono" id="exCodes" placeholder="e.g., PY1.1-PY2.11, PY5.12" value="${esc(ex.codesText || "")}">
+        <label class="label" for="exCodes">Codes and/or Topic Names (optional)</label>
+        <input class="input" id="exCodes" placeholder="e.g., BC 3.5, PY1.1-PY2.11, Brachial plexus, Enzymology" value="${esc(ex.codesText || "")}">
+        <div class="muted" style="font-size:11px;margin-top:3px;">Accepts spaced or tight codes (<code>BC 3.5</code> = <code>BC3.5</code>), ranges (<code>PY 5.10 to 5.12</code>), or plain topic names.</div>
       </div>
       <div id="exScopeWrap" style="display:flex;flex-direction:column;gap:10px;">
         ${renderScopeCheckboxes(ex.subject, new Set((ex.topicNums || []).map(Number)), new Set(ex.pyqChapters || []))}
@@ -886,11 +1062,13 @@
       <div class="page-head">
         <div>
           <h1 class="page-title">${esc(st.profile.name)}'s Phase I Command Center</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v2</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v5</span></p>
           ${ev.calendarStatus?.active || ev.calendarStatus?.next ? `
             <div class="row-meta" style="margin-top:6px;">
               ${ev.calendarStatus.active ? `<span class="badge ${ev.calendarStatus.active.kind === "EXAM" ? "badge-danger" : ev.calendarStatus.active.kind === "VACATION" || ev.calendarStatus.active.kind === "STUDY_HOLIDAY" ? "badge-warn" : "badge-accent"}">NOW: ${esc(ev.calendarStatus.active.label)}</span>` : ""}
               ${ev.calendarStatus.next ? `<span class="badge">NEXT: ${esc(ev.calendarStatus.next.label)} IN ${ev.calendarStatus.next.daysUntil}D (${esc(ev.calendarStatus.next.from)})</span>` : ""}
+              <button class="btn btn-xs" id="dashOpenSprintBtn">Battle Plan</button>
+              <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
               <button class="btn btn-xs" id="dashOpenCalBtn">Calendar</button>
             </div>
           ` : ""}
@@ -1058,7 +1236,10 @@
             </div>
             ${ui.showDoneToday ? `
               <div class="list-stack" style="margin-top:8px;">
-                ${ev.completedToday.map((q) => `
+                ${ev.completedToday.map((q) => {
+                  const curCompLv = q.targetCode ? (st.mastery[q.targetCode]?.level || 0) : null;
+                  const curPyqLv = q.pyqKey ? (st.pyqStatus[q.pyqKey]?.level || 0) : null;
+                  return `
                   <div class="todo-row is-done">
                     <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" checked aria-label="Unmark done">
                     <div class="todo-main">
@@ -1068,10 +1249,26 @@
                         <span class="badge badge-ok">DONE</span>
                         <span class="badge">${esc(q.kind)}</span>
                       </div>
+                      ${q.targetCode ? `
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                          <span class="muted mono" style="font-size:10px;">${curCompLv === 0 ? "Rate mastery:" : `Mastery L${curCompLv}:`}</span>
+                          <div class="mastery-strip">
+                            ${[1, 2, 3, 4].map((lv) => `<button class="m-btn lvl-${lv} ${curCompLv === lv ? "active" : ""}" data-bump-comp="${esc(q.targetCode)}" data-blvl="${lv}" title="${Engine.MASTERY_LABELS[lv]}">L${lv}</button>`).join("")}
+                          </div>
+                        </div>
+                      ` : q.pyqKey ? `
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                          <span class="muted mono" style="font-size:10px;">${curPyqLv === 0 ? "Update PYQ:" : `PYQ: ${Engine.PYQ_LABELS[curPyqLv]}`}</span>
+                          <div class="mastery-strip">
+                            ${[[1, "R", "Read"], [2, "W", "Written"], [3, "✓", "Ready"]].map(([lv, ch, lbl]) => `<button class="m-btn lvl-${lv === 1 ? 2 : lv === 2 ? 3 : 4} ${curPyqLv === lv ? "active" : ""}" data-bump-pyq="${esc(q.pyqKey)}" data-bplvl="${lv}" title="${lbl}">${ch}</button>`).join("")}
+                          </div>
+                        </div>
+                      ` : ""}
                     </div>
                     ${q.isCustom ? `<button class="btn btn-xs" data-todo-del="${esc(q.id)}" title="Remove custom task">Del</button>` : ""}
                   </div>
-                `).join("")}
+                `;
+                }).join("")}
               </div>
             ` : ""}
           ` : ""}
@@ -1150,12 +1347,40 @@
 
           ${ev.dueRevisions.length ? `
             <div class="card">
-              <div class="card-head"><h2 class="card-title">Spaced Revision Due (10+ Days)</h2></div>
+              <div class="card-head"><h2 class="card-title">Smart Spaced Revision Due (1-3-7-14-21d)</h2></div>
               <div style="display:flex;flex-wrap:wrap;gap:5px;">
-                ${ev.dueRevisions.map((r) => `<span class="chip-code" data-open-comp="${esc(r.code)}">${esc(r.code)} · ${r.age}d ago</span>`).join("")}
+                ${ev.dueRevisions.map((r) => `<span class="chip-code" data-open-comp="${esc(r.code)}" style="${r.ratio >= 2 ? "border-color:var(--warn);color:var(--warn);" : ""}">${esc(r.code)} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}
               </div>
             </div>
           ` : ""}
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">12-Week Study Consistency Heatmap &amp; Subject Balance</h2>
+            <div class="muted mono" style="font-size:10.5px;">${ev.heatmap.activeDays}/${ev.heatmap.totalDays} active days · ${ev.heatmap.totalDone} task(s) checked · ${ev.heatmap.totalMins}m logged</div>
+          </div>
+          <span class="badge">30D BALANCE</span>
+        </div>
+        <div class="grid grid-asym" style="gap:14px;align-items:center;">
+          <div class="hm-wrap">
+            <div class="hm-grid">
+              ${ev.heatmap.cells.map((c) => `<div class="hm-cell lv-${c.level} ${c.isRef ? "is-ref" : ""}" title="${esc(c.date)} · ${c.doneCnt} task(s) · ${c.mins}m"></div>`).join("")}
+            </div>
+          </div>
+          <div class="list-stack" style="gap:6px;">
+            ${ev.heatmap.balance.map((b) => `
+              <div>
+                <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:2px;">
+                  <span class="fw-600">${subjBadge(b.subject)} ${esc(b.name)}</span>
+                  <span class="mono muted">${ev.heatmap.balTotal > 0 ? b.pct + "%" : "—"}</span>
+                </div>
+                <div class="bar"><div class="bar-fill ${b.subject.toLowerCase()}" style="width:${b.pct}%"></div></div>
+              </div>
+            `).join("")}
+          </div>
         </div>
       </div>
     `;
@@ -1291,6 +1516,8 @@
       if (ui.compTopic !== "ALL" && String(c.topicNum) !== ui.compTopic) return false;
       if (ui.compCore === "CORE" && !c.core) return false;
       if (ui.compCore === "NON" && c.core) return false;
+      if (ui.compMode === "PRAC" && !Engine.isPracticalCompetency(c)) return false;
+      if (ui.compMode === "HISTO" && !Engine.isHistologyCompetency(c)) return false;
       const lv = st.mastery[c.code]?.level || 0;
       if (ui.compStatus === "UNSEEN" && lv !== 0) return false;
       if (ui.compStatus === "LEARNING" && (lv < 1 || lv > 2)) return false;
@@ -1330,6 +1557,11 @@
           <option value="ALL" ${ui.compCore === "ALL" ? "selected" : ""}>Core + Non</option>
           <option value="CORE" ${ui.compCore === "CORE" ? "selected" : ""}>Core Only</option>
           <option value="NON" ${ui.compCore === "NON" ? "selected" : ""}>Non-Core</option>
+        </select>
+        <select class="select" id="compModeSel">
+          <option value="ALL" ${ui.compMode === "ALL" ? "selected" : ""}>All Types</option>
+          <option value="PRAC" ${ui.compMode === "PRAC" ? "selected" : ""}>Practical / DOAP / OSPE</option>
+          <option value="HISTO" ${ui.compMode === "HISTO" ? "selected" : ""}>Histology / Spots</option>
         </select>
         <select class="select" id="compSchedSel">
           <option value="ALL" ${ui.compSched === "ALL" ? "selected" : ""}>Any Schedule</option>
@@ -1410,6 +1642,7 @@
         </div>
         <div class="seg-group">
           <button class="seg-btn ${ui.examSub === "PLANNER" ? "active" : ""}" data-exsub="PLANNER">Upcoming (${ev.examAnalyses.length})</button>
+          <button class="seg-btn ${ui.examSub === "SPRINT" ? "active" : ""}" data-exsub="SPRINT">Sprint</button>
           <button class="seg-btn ${ui.examSub === "CALENDAR" ? "active" : ""}" data-exsub="CALENDAR">Calendar</button>
           <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQs (1,240)</button>
           <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Blueprint</button>
@@ -1436,7 +1669,8 @@
                   <span class="badge ${ea.daysLeft < 0 ? "badge-cold" : ea.daysLeft <= 5 ? "badge-danger" : "badge-accent"}">${ea.daysLeft < 0 ? `${Math.abs(ea.daysLeft)}d ago` : ea.daysLeft === 0 ? "TODAY" : `${ea.daysLeft}d left`}</span>
                   <span class="badge ${ea.risk.cls}">${esc(ea.risk.label)}</span>
                 </div>
-                ${ea.scopeNote ? `<div class="muted mono" style="font-size:10px;margin-top:3px;">${esc(ea.scopeNote)}</div>` : ""}
+                ${ea.matchSummary || ea.scopeNote ? `<div class="muted mono" style="font-size:10px;margin-top:3px;">${esc(ea.matchSummary || ea.scopeNote)}</div>` : ""}
+                ${ea.unmatchedCodes && ea.unmatchedCodes.length ? `<div class="row-meta" style="margin-top:4px;"><span class="badge badge-warn">Not in CBME 2024: ${esc(ea.unmatchedCodes.join(", "))}</span></div>` : ""}
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
                 <div style="text-align:right;">
@@ -1522,6 +1756,57 @@
       `;
     }
 
+    if (ui.examSub === "SPRINT") {
+      const sp = ev.sprintPlan;
+      return header + `
+        <div class="card" style="margin-bottom:12px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Day-by-Day Battle Plan → ${esc(sp.targetName)}</h2>
+              <div class="muted mono" style="font-size:10.5px;">Target date ${esc(sp.targetDate)} (${sp.daysUntil}d left) · ${sp.prepDays} study days + ${sp.mockDays} mock/revision buffer days</div>
+            </div>
+            <span class="badge badge-warn">${sp.totalBacklogQueued} CBME · ${sp.totalHotQueued} HOT PYQs</span>
+          </div>
+          <div class="callout" style="font-size:11.5px;margin-bottom:10px;">
+            Vacation days automatically carry <strong>1.5× study load</strong> so class days stay realistic. Final <strong>${sp.mockDays} days</strong> are reserved strictly for full mocks, diagrams, flowcharts &amp; pathways.
+            ${sp.overflowBacklog > 0 ? ` (${sp.overflowBacklog} extra lower-priority backlog items queue up as you clear these.)` : ""}
+          </div>
+          <div class="table-wrap">
+            <table class="bbs">
+              <thead><tr><th>Date</th><th>Phase</th><th>Assigned CBME &amp; HOT PYQs</th></tr></thead>
+              <tbody>
+                ${sp.days.map((d) => {
+                  const isToday = d.date === ev.refDate;
+                  return `
+                    <tr style="${isToday ? "background:var(--accent-soft);" : ""}">
+                      <td class="mono" style="white-space:nowrap;">${esc(d.date)}${isToday ? ` <span class="badge badge-accent">TODAY</span>` : ""}</td>
+                      <td style="white-space:nowrap;"><span class="badge ${d.phaseCls}">${esc(d.phase)}</span></td>
+                      <td>
+                        ${d.mockNote ? `<div class="fw-600" style="font-size:12px;">${esc(d.mockNote)}</div>` : `
+                          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:${d.pyqs.length ? "5px" : "0"};">
+                            ${d.comps.length ? d.comps.map((c) => {
+                              const lv = st.mastery[c.code]?.level || 0;
+                              return `<span class="chip-code" data-open-comp="${esc(c.code)}" style="${lv >= 2 ? "border-color:var(--ok);color:var(--ok);" : ""}">${esc(c.code)}</span>`;
+                            }).join("") : `<span class="muted" style="font-size:11.5px;">Catch-up / light revision</span>`}
+                          </div>
+                          ${d.pyqs.map((p) => `
+                            <div style="font-size:11.5px;margin-top:2px;">
+                              ${subjBadge(p.subj)} <span class="badge badge-hot">HOT ${p.topic.count}×</span>
+                              <button class="btn btn-xs" style="margin-left:4px;" data-ex-open-pyq="${esc(p.topic.topic)}" data-ex-pyq-subj="${p.subj}">${esc(p.topic.topic.slice(0, 56))}</button>
+                            </div>
+                          `).join("")}
+                        `}
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
     if (ui.examSub === "CALENDAR") {
       const cal = ui.data.calendar || { blocks: [] };
       const blocks = cal.blocks || [];
@@ -1532,7 +1817,10 @@
               <h2 class="card-title">Official MTMC Academic Calendar · PY I (2026–2027)</h2>
               <div class="muted mono" style="font-size:10.5px;">${esc(cal.source || "MTMC Jamshedpur")}</div>
             </div>
-            <span class="badge badge-accent">REF ${esc(ev.refDate)}</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" id="calExportIcsBtn">Export .ics</button>
+              <span class="badge badge-accent">REF ${esc(ev.refDate)}</span>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="bbs">
@@ -1719,7 +2007,10 @@
             </div>
             ${isOpen ? `
               <div class="pyq-body">
-                ${t.papers ? `<div class="muted mono" style="font-size:10.5px;">Papers: ${esc(t.papers)}</div>` : ""}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${t.papers ? `<div class="muted mono" style="font-size:10.5px;">Papers: ${esc(t.papers)}</div>` : `<span></span>`}
+                  <button class="btn btn-xs btn-primary" data-pyq-timer="${esc(key)}" data-pt-subj="${esc(ui.pyqSubj)}" data-pt-chap="${esc(ch.chapter)}" data-pt-topic="${esc(t.topic)}" data-pt-mins="${String(t.type || "").includes("LAQ") ? "15" : "7"}">Write Timer (${String(t.type || "").includes("LAQ") ? "15m LAQ" : "7m SAQ"})</button>
+                </div>
                 ${t.questions.length ? t.questions.map((qn) => `
                   <div class="q-item">
                     <span class="badge ${qn.kind === "LAQ" ? "badge-hot" : "badge-accent"}" style="margin-right:6px;">${esc(qn.kind)}</span>
@@ -1918,8 +2209,33 @@
     if (dAddTodo) dAddTodo.onclick = openAddTodoModal;
     const dOpenPl = document.getElementById("dashOpenPlanner");
     if (dOpenPl) dOpenPl.onclick = () => { ui.examSub = "PLANNER"; setTab("exam"); };
+    const dOpenSp = document.getElementById("dashOpenSprintBtn");
+    if (dOpenSp) dOpenSp.onclick = () => { ui.examSub = "SPRINT"; setTab("exam"); };
+    const dOpenPr = document.getElementById("dashOpenPracBtn");
+    if (dOpenPr) dOpenPr.onclick = () => { ui.compMode = "PRAC"; setTab("competencies"); };
     const dOpenCal = document.getElementById("dashOpenCalBtn");
     if (dOpenCal) dOpenCal.onclick = () => { ui.examSub = "CALENDAR"; setTab("exam"); };
+    const calIcsBtn = document.getElementById("calExportIcsBtn");
+    if (calIcsBtn) calIcsBtn.onclick = downloadICS;
+
+    document.querySelectorAll("[data-bump-comp]").forEach((btn) => {
+      btn.onclick = () => {
+        const code = btn.getAttribute("data-bump-comp");
+        const lv = Number(btn.getAttribute("data-blvl"));
+        Store.setMastery(code, lv);
+        toast(`${code} → L${lv} ${Engine.MASTERY_LABELS[lv]}`);
+        render();
+      };
+    });
+    document.querySelectorAll("[data-bump-pyq]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.getAttribute("data-bump-pyq");
+        const lv = Number(btn.getAttribute("data-bplvl"));
+        Store.setPyqStatus(key, lv);
+        toast(`PYQ → ${Engine.PYQ_LABELS[lv]}`);
+        render();
+      };
+    });
     const tDoneBtn = document.getElementById("toggleDoneTodayBtn");
     if (tDoneBtn) tDoneBtn.onclick = () => { ui.showDoneToday = !ui.showDoneToday; render(); };
 
@@ -2036,6 +2352,8 @@
     if (cTopic) cTopic.onchange = (e) => { ui.compTopic = e.target.value; render(); };
     const cCore = document.getElementById("compCoreSel");
     if (cCore) cCore.onchange = (e) => { ui.compCore = e.target.value; render(); };
+    const cMode = document.getElementById("compModeSel");
+    if (cMode) cMode.onchange = (e) => { ui.compMode = e.target.value; ui.compLimit = 60; render(); };
     const cSched = document.getElementById("compSchedSel");
     if (cSched) cSched.onchange = (e) => { ui.compSched = e.target.value; render(); };
     const cStatus = document.getElementById("compStatusSel");
@@ -2093,6 +2411,18 @@
         Store.setPyqStatus(k, lv);
         toast(`PYQ → ${Engine.PYQ_LABELS[lv]}`);
         render();
+      };
+    });
+    document.querySelectorAll("[data-pyq-timer]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.getAttribute("data-pyq-timer");
+        const subj = btn.getAttribute("data-pt-subj");
+        const chap = btn.getAttribute("data-pt-chap");
+        const topName = btn.getAttribute("data-pt-topic");
+        const mins = Number(btn.getAttribute("data-pt-mins")) || 10;
+        const ch = ui.data.pyqs[subj]?.chapters?.find((x) => x.chapter === chap);
+        const topObj = ch?.topics?.find((x) => x.topic === topName);
+        if (topObj) openPyqTimerModal(subj, chap, topObj, key, mins);
       };
     });
 

@@ -3,6 +3,59 @@
  */
 (function (global) {
   const STORAGE_KEY = "py1_command_state_v1";
+  const BACKUPS_KEY = "py1_command_backups_v1";
+  const MAX_SNAPSHOTS = 3;
+
+  function summarizeState(st) {
+    return {
+      masteryCount: Object.keys(st?.mastery || {}).length,
+      pyqCount: Object.keys(st?.pyqStatus || {}).length,
+      marksCount: (st?.marks || []).length,
+      examsCount: (st?.exams || []).length,
+      todoDoneDays: Object.keys(st?.todoDone || {}).length,
+    };
+  }
+
+  function saveSnapshot(reason, srcState) {
+    try {
+      const target = srcState || state;
+      const list = getSnapshots();
+      list.unshift({
+        id: "snap_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5),
+        at: new Date().toISOString(),
+        reason: String(reason || "Manual backup"),
+        summary: summarizeState(target),
+        data: JSON.parse(JSON.stringify(target)),
+      });
+      if (list.length > MAX_SNAPSHOTS) list.length = MAX_SNAPSHOTS;
+      localStorage.setItem(BACKUPS_KEY, JSON.stringify(list));
+      return list[0];
+    } catch (e) {
+      console.warn("Failed to save snapshot:", e);
+      return null;
+    }
+  }
+
+  function getSnapshots() {
+    try {
+      const raw = localStorage.getItem(BACKUPS_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function restoreSnapshot(id) {
+    const snap = getSnapshots().find((s) => s.id === id);
+    if (!snap || !snap.data) return false;
+    saveSnapshot("Before rollback restore");
+    state = mergeDefaults(snap.data);
+    document.documentElement.setAttribute("data-theme", state.theme);
+    save();
+    return true;
+  }
 
   function todayISO() {
     const d = new Date();
@@ -110,6 +163,7 @@
   }
 
   function applyCloudState(cloudData, cloudUpdatedAt) {
+    saveSnapshot("Before cloud pull");
     const theme = state.theme;
     state = mergeDefaults(cloudData);
     state.updatedAt = cloudUpdatedAt || cloudData.updatedAt || new Date().toISOString();
@@ -294,6 +348,10 @@
         title: String(taskMeta.title || "").trim(),
         kind: String(taskMeta.kind || "").trim(),
         subject: taskMeta.subject || "PY",
+        targetCode: taskMeta.targetCode || "",
+        pyqKey: taskMeta.pyqKey || "",
+        pyqSubj: taskMeta.pyqSubj || "",
+        pyqQuery: taskMeta.pyqQuery || "",
       };
     }
     save();
@@ -357,12 +415,14 @@
 
   function importJSON(rawText) {
     const parsed = JSON.parse(rawText);
+    saveSnapshot("Before JSON import");
     state = mergeDefaults(parsed);
     document.documentElement.setAttribute("data-theme", state.theme);
     save();
   }
 
   function resetAll() {
+    saveSnapshot("Before reset all");
     const theme = state.theme;
     state = defaultState();
     state.theme = theme;
@@ -392,6 +452,9 @@
     deleteCustomTodo,
     exportJSON,
     importJSON,
+    saveSnapshot,
+    getSnapshots,
+    restoreSnapshot,
     applyCloudState,
     resetAll,
   };
