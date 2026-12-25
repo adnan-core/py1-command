@@ -884,6 +884,8 @@ table.bbs tbody tr:hover { background: var(--surface-2); }
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .todo-row:hover { border-color: var(--border-strong); }
+.todo-row.todo-clickable { cursor: pointer; }
+.todo-row.todo-clickable:hover { background: var(--surface-2); }
 .todo-row.is-exam { border-left: 3px solid var(--danger); }
 .todo-row.is-weak { border-left: 3px solid var(--warn); }
 .todo-row.is-ahead { border-left: 3px solid var(--accent); }

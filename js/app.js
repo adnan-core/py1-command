@@ -255,6 +255,277 @@
   /* -----------------------------------------------------------------------
    * MODALS: Competency Drawer, Marks Logger, Settings/Backup, Study Timer
    * ----------------------------------------------------------------------- */
+  function findCompetenciesForText(subj, text, limit) {
+    const comps = ui.data?.competencies?.competencies || [];
+    const codeHits = Engine.parseCodesFromText(text || "");
+    const found = [];
+    const seen = new Set();
+    codeHits.forEach((code) => {
+      const c = comps.find((x) => x.code === code);
+      if (c && !seen.has(c.code)) { seen.add(c.code); found.push(c); }
+    });
+    if (found.length >= (limit || 6)) return found.slice(0, limit || 6);
+
+    const stop = new Set(["about", "above", "after", "again", "against", "among", "apply", "basic", "being", "below", "between", "causes", "clinical", "common", "compare", "concept", "define", "describe", "different", "discuss", "effect", "effects", "enumerate", "explain", "features", "function", "functions", "general", "given", "human", "identify", "important", "including", "level", "mechanism", "medical", "methods", "normal", "notes", "other", "overview", "parts", "patient", "physiological", "physiology", "anatomy", "biochemistry", "principles", "process", "properties", "relation", "relations", "role", "short", "state", "structure", "system", "their", "these", "those", "types", "under", "using", "value", "values", "which", "while", "write", "factor", "factors"]);
+    const tokens = String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !stop.has(t));
+    if (!tokens.length) return found;
+
+    const scored = [];
+    comps.forEach((c) => {
+      if (subj && c.subject !== subj) return;
+      if (seen.has(c.code)) return;
+      const hay = `${c.topicTitle} ${c.description}`.toLowerCase();
+      let score = 0;
+      tokens.forEach((tok) => {
+        if (hay.includes(tok)) score += c.topicTitle.toLowerCase().includes(tok) ? 3 : 1;
+      });
+      if (score >= 2) scored.push({ comp: c, score: score + (c.core ? 0.5 : 0) });
+    });
+    scored.sort((a, b) => b.score - a.score);
+    scored.slice(0, Math.max(0, (limit || 6) - found.length)).forEach((s) => {
+      if (!seen.has(s.comp.code)) { seen.add(s.comp.code); found.push(s.comp); }
+    });
+    return found;
+  }
+
+  function openTodoDetailModal(task, ev) {
+    if (!task) return;
+    const st = Store.get();
+    const comps = ui.data.competencies.competencies;
+    const parts = [];
+
+    // Header tags
+    parts.push(`
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${task.priority ? `<span class="prio-tag ${task.priority >= 115 ? "hi" : ""}">P${task.priority}</span>` : ""}
+        ${subjBadge(task.subject)}
+        <span class="badge ${task.done ? "badge-ok" : (task.kindCls || "")}">${esc(task.done ? "DONE" : (task.kind || "TASK"))}</span>
+      </div>
+      <div>
+        <div class="label">To-Do Item</div>
+        <div style="font-size:14px;font-weight:700;line-height:1.35;">${esc(task.title)}</div>
+        ${task.reason ? `<div class="muted" style="font-size:12px;margin-top:4px;">${esc(task.reason)}</div>` : ""}
+      </div>
+    `);
+
+    const renderCompCard = (c, isPrimary) => {
+      const m = st.mastery[c.code] || { level: 0, note: "" };
+      const si = ev.schedIdx.map[c.code];
+      return `
+        <div class="card card-tight" style="${isPrimary ? "border-left:3px solid var(--" + c.subject.toLowerCase() + ");" : ""}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span class="badge badge-accent">${esc(c.code)}</span>
+              <span class="badge">${c.core ? "CORE" : "NON-CORE"}</span>
+              ${c.domain ? `<span class="badge">${esc(c.domain)}</span>` : ""}
+              ${c.level ? `<span class="badge">${esc(c.level)}</span>` : ""}
+              <span class="badge ${m.level >= 3 ? "badge-ok" : m.level >= 1 ? "badge-warn" : "badge-cold"}">L${m.level} ${esc(Engine.MASTERY_LABELS[m.level])}</span>
+            </div>
+            <button class="btn btn-xs" data-tdm-open-comp="${esc(c.code)}">Open</button>
+          </div>
+          <div class="label" style="margin-bottom:3px;">Topic ${c.topicNum} · ${esc(c.topicTitle)}</div>
+          <div style="font-size:13px;line-height:1.45;font-weight:500;">${esc(c.description)}</div>
+          ${(c.tlm || c.assessment || si) ? `
+            <div class="row-meta" style="margin-top:6px;">
+              ${c.tlm ? `<span class="badge">TLM: ${esc(c.tlm)}</span>` : ""}
+              ${c.assessment ? `<span class="badge">Assess: ${esc(c.assessment)}</span>` : ""}
+              ${si?.lastDate ? `<span class="badge">Last class: ${esc(si.lastDate)}</span>` : ""}
+            </div>
+          ` : ""}
+          ${m.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px;">Note: ${esc(m.note)}</div>` : ""}
+        </div>
+      `;
+    };
+
+    // Case 1: Task directly references a CBME competency (and possibly additional codes in reason/session)
+    let primaryComp = null;
+    if (task.targetCode) {
+      primaryComp = comps.find((c) => c.code === task.targetCode) || null;
+      const extraCodes = [];
+      const seenCodes = new Set(primaryComp ? [primaryComp.code] : []);
+      if (task.id && task.id.startsWith("pre_")) {
+        const matchSess = (ev.upcomingSessions || []).find((u) => `pre_${u.date}_${u.time}_${u.subject}` === task.id);
+        const sessCodes = matchSess ? [...(matchSess.unprepped || []), ...(matchSess.codes || [])] : [];
+        sessCodes.forEach((cd) => {
+          if (!seenCodes.has(cd)) { seenCodes.add(cd); extraCodes.push(cd); }
+        });
+      }
+      Engine.parseCodesFromText(`${task.title || ""} ${task.reason || ""}`).forEach((cd) => {
+        if (!seenCodes.has(cd)) { seenCodes.add(cd); extraCodes.push(cd); }
+      });
+
+      if (primaryComp) {
+        parts.push(`
+          <div>
+            <div class="label">Competency to Cover</div>
+            ${renderCompCard(primaryComp, true)}
+          </div>
+        `);
+      }
+      const extraComps = extraCodes.map((cd) => comps.find((c) => c.code === cd)).filter(Boolean);
+      if (extraComps.length) {
+        parts.push(`
+          <div>
+            <div class="label">Other Linked Competencies (${extraComps.length})</div>
+            <div class="list-stack" style="gap:7px;">
+              ${extraComps.map((c) => renderCompCard(c, false)).join("")}
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    // Case 2: Task references a PYQ topic
+    if (task.pyqKey && task.pyqSubj) {
+      let matchedChap = "";
+      let matchedTopic = null;
+      (ui.data.pyqs[task.pyqSubj]?.chapters || []).forEach((ch) => {
+        ch.topics.forEach((t) => {
+          if (Engine.makePyqKey(task.pyqSubj, ch.chapter, t.topic) === task.pyqKey) {
+            matchedChap = ch.chapter;
+            matchedTopic = t;
+          }
+        });
+      });
+      if (matchedTopic) {
+        const pLv = st.pyqStatus[task.pyqKey]?.level || 0;
+        parts.push(`
+          <div class="card card-tight" style="border-left:3px solid var(--${task.pyqSubj.toLowerCase()});">
+            <div class="row-meta" style="margin-bottom:5px;">
+              <span class="badge ${matchedTopic.tier === "HOT" ? "badge-hot" : matchedTopic.tier === "WARM" ? "badge-warm" : "badge-cold"}">${esc(matchedTopic.tier)} ${matchedTopic.count}×</span>
+              <span class="badge">${esc(matchedTopic.type)}</span>
+              <span class="badge">${esc(matchedChap)}</span>
+              <span class="badge ${pLv >= 2 ? "badge-ok" : "badge-cold"}">Status: ${esc(Engine.PYQ_LABELS[pLv])}</span>
+            </div>
+            <div class="label" style="margin-bottom:4px;">Past Year Questions (${matchedTopic.questions.length})</div>
+            <div class="list-stack" style="gap:5px;">
+              ${matchedTopic.questions.slice(0, 5).map((qn) => `
+                <div style="font-size:12px;line-height:1.4;padding:5px 7px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-sm);">
+                  ${esc(qn.text)}
+                  ${qn.year ? `<span class="muted mono" style="font-size:10px;"> (${esc(qn.year)})</span>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `);
+      }
+      const relComps = findCompetenciesForText(task.pyqSubj, `${task.pyqQuery || task.title} ${matchedChap} ${(matchedTopic?.questions || []).map((q) => q.text).slice(0, 2).join(" ")}`, 5);
+      parts.push(`
+        <div>
+          <div class="label">Related CBME Competencies to Cover (${relComps.length})</div>
+          ${relComps.length ? `
+            <div class="list-stack" style="gap:7px;">
+              ${relComps.map((c) => renderCompCard(c, false)).join("")}
+            </div>
+          ` : `<div class="muted" style="font-size:12px;">No close automatic competency match — check the ${esc(task.pyqSubj)} CBME tab for this topic.</div>`}
+        </div>
+      `);
+    }
+
+    // Case 3: Weak-marks tag task
+    if (task.category === "WEAKNESS" && task.filterText) {
+      const tagLower = task.filterText.toLowerCase();
+      const hitMarks = (st.marks || []).filter((m) => m.subject === task.subject && (m.topicTags || []).some((tg) => tg.toLowerCase() === tagLower));
+      if (hitMarks.length) {
+        parts.push(`
+          <div>
+            <div class="label">Assessments Behind This Weak Tag (${hitMarks.length})</div>
+            <div class="list-stack" style="gap:5px;">
+              ${hitMarks.slice(0, 5).map((m) => {
+                const pct = Math.round((m.obtained / m.max) * 100);
+                return `
+                  <div class="row-item" style="padding:6px 9px;">
+                    <div class="row-main">
+                      <div style="font-size:12px;font-weight:600;">${esc(m.title)}</div>
+                      <div class="row-meta"><span class="badge">${esc(m.date)}</span><span class="badge">${esc(m.type)}</span></div>
+                    </div>
+                    <span class="mono fw-700" style="font-size:12px;color:${pct < 50 ? "var(--danger)" : "var(--warn)"};">${m.obtained}/${m.max} (${pct}%)</span>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `);
+      }
+      const relComps = findCompetenciesForText(task.subject, task.filterText, 5);
+      if (relComps.length) {
+        parts.push(`
+          <div>
+            <div class="label">Related CBME Competencies to Cover (${relComps.length})</div>
+            <div class="list-stack" style="gap:7px;">
+              ${relComps.map((c) => renderCompCard(c, false)).join("")}
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    // Case 4: Custom task (auto-detect any mentioned CBME codes)
+    if (task.isCustom) {
+      const customObj = (st.customTodos || []).find((t) => t.id === task.id);
+      const searchStr = `${task.title || ""} ${customObj?.note || task.reason || ""}`;
+      const mentioned = Engine.parseCodesFromText(searchStr).map((cd) => comps.find((c) => c.code === cd)).filter(Boolean);
+      if (customObj) {
+        parts.push(`
+          <div class="row-meta">
+            <span class="badge">Due: ${esc(customObj.date)}</span>
+            <span class="badge">Priority: ${esc(customObj.priority)}</span>
+          </div>
+        `);
+      }
+      if (mentioned.length) {
+        parts.push(`
+          <div>
+            <div class="label">Mentioned Competencies (${mentioned.length})</div>
+            <div class="list-stack" style="gap:7px;">
+              ${mentioned.map((c) => renderCompCard(c, false)).join("")}
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    // Footer buttons
+    const footBtns = [];
+    if (primaryComp) {
+      footBtns.push(`<button class="btn btn-primary" id="tdmOpenPrimaryBtn">Open ${esc(primaryComp.code)} Details</button>`);
+    } else if (task.pyqKey && task.pyqSubj) {
+      footBtns.push(`<button class="btn btn-primary" id="tdmOpenPyqBtn">Open in Exam &amp; PYQs</button>`);
+    } else if (task.category === "WEAKNESS") {
+      footBtns.push(`<button class="btn btn-primary" id="tdmOpenMarksBtn">Open Marks &amp; Judge</button>`);
+    }
+    footBtns.push(`<button class="btn" id="tdmCloseBtn">Close</button>`);
+
+    openModal("To-Do Breakdown · What to Cover", parts.join(""), footBtns.join(""));
+
+    document.getElementById("tdmCloseBtn").onclick = closeModal;
+    const op = document.getElementById("tdmOpenPrimaryBtn");
+    if (op && primaryComp) op.onclick = () => { closeModal(); openCompModal(primaryComp.code); };
+    const opy = document.getElementById("tdmOpenPyqBtn");
+    if (opy) opy.onclick = () => {
+      ui.examSub = "PYQS";
+      ui.pyqSubj = task.pyqSubj;
+      ui.pyqChap = "ALL";
+      ui.pyqTier = "ALL";
+      ui.pyqQuery = task.pyqQuery || "";
+      closeModal();
+      setTab("exam");
+    };
+    const om = document.getElementById("tdmOpenMarksBtn");
+    if (om) om.onclick = () => { closeModal(); setTab("marks"); };
+    document.querySelectorAll("[data-tdm-open-comp]").forEach((btn) => {
+      btn.onclick = () => {
+        const cd = btn.getAttribute("data-tdm-open-comp");
+        closeModal();
+        openCompModal(cd);
+      };
+    });
+  }
+
   function openCompModal(code) {
     const comp = ui.data.competencies.competencies.find((c) => c.code === code);
     if (!comp) return;
@@ -1261,7 +1532,7 @@
             ${ev.dailyTodos.length ? ev.dailyTodos.map((q) => {
               const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
               return `
-                <div class="todo-row ${rowAccent}">
+                <div class="todo-row todo-clickable ${rowAccent}" data-todo-open="${esc(q.id)}" title="Click to see competency details to cover">
                   <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" ${q.done ? "checked" : ""} aria-label="Mark done">
                   <div class="todo-main">
                     <div class="todo-title">${esc(q.title)}</div>
@@ -1293,7 +1564,7 @@
                   const curCompLv = q.targetCode ? (st.mastery[q.targetCode]?.level || 0) : null;
                   const curPyqLv = q.pyqKey ? (st.pyqStatus[q.pyqKey]?.level || 0) : null;
                   return `
-                  <div class="todo-row is-done">
+                  <div class="todo-row todo-clickable is-done" data-todo-open="${esc(q.id)}" title="Click to see competency details">
                     <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" checked aria-label="Unmark done">
                     <div class="todo-main">
                       <div class="todo-title">${esc(q.title)}</div>
@@ -2335,6 +2606,18 @@
       };
     });
 
+    document.querySelectorAll("[data-todo-open]").forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target.closest("input, button, a, label, .mastery-strip")) return;
+        const id = row.getAttribute("data-todo-open");
+        const task =
+          ev.dailyTodos.find((x) => x.id === id) ||
+          ev.completedToday.find((x) => x.id === id) ||
+          ev.queue.find((x) => x.id === id);
+        if (task) openTodoDetailModal(task, ev);
+      };
+    });
+
     document.querySelectorAll("[data-todo-del]").forEach((btn) => {
       btn.onclick = () => {
         const id = btn.getAttribute("data-todo-del");
@@ -2368,7 +2651,11 @@
 
     document.querySelectorAll("[data-q-action]").forEach((btn) => {
       btn.onclick = () => {
-        const q = ev.queue.find((x) => x.id === btn.getAttribute("data-q-action"));
+        const id = btn.getAttribute("data-q-action");
+        const q =
+          ev.dailyTodos.find((x) => x.id === id) ||
+          ev.completedToday.find((x) => x.id === id) ||
+          ev.queue.find((x) => x.id === id);
         if (!q) return;
         if (q.targetCode) {
           openCompModal(q.targetCode);
