@@ -16,6 +16,8 @@
     const logs = (st.studyLog || []).length;
     const customTodos = (st.customTodos || []).length;
     const todoDone = Object.values(st.todoDone || {}).reduce((a, d) => a + (d && typeof d === "object" ? Object.keys(d).length : 0), 0);
+    const revLadder = Object.keys(st.revLadder || {}).length;
+    const snoozed = Object.keys(st.todoSnooze || {}).length;
     // Only count USER-added / edited exams (exclude untouched auto-seeded cal_* exams!)
     const userExams = (st.exams || []).filter((e) => e && e.source !== "calendar" && !String(e.id || "").startsWith("cal_")).length;
     const att = st.attendance || {};
@@ -23,7 +25,7 @@
       const a = att[s] || {};
       return (Number(a.thAtt) || 0) > 0 || (Number(a.thTot) || 0) > 0 || (Number(a.prAtt) || 0) > 0 || (Number(a.prTot) || 0) > 0;
     }) ? 1 : 0;
-    return mastery + pyq + marks + checks + logs + customTodos + todoDone + userExams + hasAtt;
+    return mastery + pyq + marks + checks + logs + customTodos + todoDone + revLadder + snoozed + userExams + hasAtt;
   }
 
   function updateBestBackup(st) {

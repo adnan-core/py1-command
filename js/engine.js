@@ -117,9 +117,11 @@
       h1 = to24(h1, ap1);
       h2 = to24(h2, ap2 || ap1);
     } else if (ap2 === "PM") {
-      // Handle "11:00-12:00 PM" (noon) vs "02:00-03:00 PM" (afternoon)
+      // Handle "11:00-12:00 PM" (noon) and cross-noon slots like "11:00-01:00 PM"
       if (h2 === 12 && h1 < 12) {
         h2 = 12;
+      } else if (h1 >= 8 && h1 <= 11 && h2 >= 1 && h2 <= 6 && h1 > h2) {
+        h2 = to24(h2, "PM");
       } else {
         h1 = to24(h1, "PM");
         h2 = to24(h2, "PM");
@@ -458,7 +460,7 @@
   /** Verified CBME 2024 topic-major -> KMC PYQ chapter mapping so untaught regions never leak in. */
   const CBME_TO_PYQ_CHAPTERS = {
     AN: {
-      "Upper Limb": [9, 10, 11, 12, 13],
+      "Upper Limb": [8, 9, 10, 11, 12, 13],
       "Lower Limb": [14, 15, 16, 17, 18, 19, 20],
       "Thorax": [21, 22, 23, 24, 25],
       "Head & Neck": [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43],
@@ -468,6 +470,7 @@
       "Neuroanatomy": [58, 59, 60, 61, 62, 63, 64],
       "Histology / Microanatomy": [65, 66, 67, 68, 69, 70, 71, 72],
       "Embryology": [76, 77, 78, 79, 80, 81],
+      "Professional Attitudes": [82],
     },
     PY: {
       "General Physiology": [1],
@@ -486,18 +489,22 @@
       "Carbohydrate Metabolism": [3],
       "Lipid Metabolism": [4],
       "Protein & Amino Acid Metabolism": [5],
-      "Bioenergetics / ETC / Oxidative Phosphorylation": [6],
-      "Heme Metabolism & Jaundice": [7],
+      "Bioenergetics / ETC / Oxidative Phosphorylation": [7],
+      "Heme Metabolism & Jaundice": [5],
       "Vitamins & Minerals": [8, 9],
       "Molecular Biology": [10],
-      "Acid-Base Balance": [11],
-      "Clinical Biochemistry / Special Topics": [12, 13, 14],
+      "Acid-Base Balance": [9],
+      "Clinical Biochemistry / Special Topics": [11, 12, 13, 14],
     },
   };
 
   function chapterForCompetency(comp) {
     const map = CBME_TO_PYQ_CHAPTERS[comp?.subject];
     if (!map) return null;
+    if (comp.subject === "BC") {
+      if (comp.code === "BC5.8" || comp.code === "BC5.9") return "Heme Metabolism & Jaundice";
+      if (comp.code === "BC9.3") return "Acid-Base Balance";
+    }
     const major = Number(comp.topicNum);
     for (const [chName, majors] of Object.entries(map)) {
       if (majors.includes(major)) return chName;
@@ -505,27 +512,35 @@
     return null;
   }
 
-  /** Determine which PYQ chapters have actually been taught in class (>=2 taught codes in a region, or >=1 for small PY/BC topics). */
+  /** Determine which PYQ chapters have actually been taught in class (>=5 taught codes for large AN regions, >=1 for PY/BC & small chapters). */
   function getTaughtPyqChapterSet(subj, schedIdx) {
     const map = CBME_TO_PYQ_CHAPTERS[subj];
     if (!map) return new Set();
     const majorCounts = {};
+    const taughtCodes = new Set();
     Object.entries(schedIdx?.map || {}).forEach(([code, info]) => {
       if (!code.startsWith(subj)) return;
       if (info.status !== "taught" && info.status !== "today") return;
+      taughtCodes.add(code);
       const m = code.match(/^[A-Z]+(\d+)\./);
       if (!m) return;
       const maj = Number(m[1]);
       majorCounts[maj] = (majorCounts[maj] || 0) + 1;
     });
-    // Require >= 2 taught codes for large AN regions (prevents single Diaphragm cross-ref AN47.13 from unlocking all Abdomen!)
     const taught = new Set();
     Object.entries(map).forEach(([chName, majors]) => {
+      if (subj === "BC" && chName === "Heme Metabolism & Jaundice") {
+        if (taughtCodes.has("BC5.8") || taughtCodes.has("BC5.9")) taught.add(chName);
+        return;
+      }
+      if (subj === "BC" && chName === "Acid-Base Balance") {
+        if (taughtCodes.has("BC9.3")) taught.add(chName);
+        return;
+      }
       const totalHits = majors.reduce((a, m) => a + (majorCounts[m] || 0), 0);
-      const distinctMajors = majors.filter((m) => (majorCounts[m] || 0) > 0).length;
       if (subj === "AN") {
-        // Need >= 5 taught codes in that AN region (prevents 1 Diaphragm cross-ref AN47.13/14, 52.5 from unlocking all Abdomen!)
-        if (totalHits >= 5) taught.add(chName);
+        // Need >= 5 taught codes in large AN regions (prevents 1 Diaphragm cross-ref AN47.13/14, 52.5 from unlocking all Abdomen!)
+        if (chName === "Professional Attitudes" ? totalHits >= 1 : totalHits >= 5) taught.add(chName);
       } else {
         if (totalHits >= 1) taught.add(chName);
       }
