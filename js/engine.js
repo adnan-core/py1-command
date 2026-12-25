@@ -1532,24 +1532,74 @@
       dedupQueue.push({ ...item, priority: Math.round(item.priority) });
     });
 
-    // Daily check-offs integration (keeps completed items visible even after mastery updates!)
+    // Daily check-offs & snooze integration (keeps completed items visible even after mastery updates!)
     const dayDoneMap = (state.todoDone && state.todoDone[refDate]) || {};
+    const snoozeMap = (state.todoSnooze && typeof state.todoSnooze === "object") ? state.todoSnooze : {};
     const activeTodos = [];
     const completedToday = [];
+    const snoozedTodos = [];
     const matchedDoneIds = new Set();
+    const matchedSnoozeIds = new Set();
+
+    const getSnoozeUntil = (rec) => (typeof rec === "string" ? rec : (rec?.until || ""));
 
     dedupQueue.forEach((item) => {
       const pScore = Math.round(item.priority);
       const gr = priorityGrade(pScore);
       const enriched = { ...item, priority: pScore, ...gr };
       const rec = dayDoneMap[item.id];
+      const snzRec = snoozeMap[item.id];
+      const snzUntil = getSnoozeUntil(snzRec);
       if (rec && rec.done) {
         matchedDoneIds.add(item.id);
         completedToday.push({ ...enriched, done: true, doneAt: rec.doneAt || "" });
+      } else if (!item.isCustom && snzUntil && snzUntil > refDate) {
+        matchedSnoozeIds.add(item.id);
+        snoozedTodos.push({
+          ...enriched,
+          until: snzUntil,
+          daysUntil: daysBetween(refDate, snzUntil),
+          snoozed: true,
+        });
       } else {
         activeTodos.push({ ...enriched, done: false });
       }
     });
+
+    // Include any snoozed auto-task not currently in dedupQueue (still waiting to return)
+    Object.entries(snoozeMap).forEach(([id, snzRec]) => {
+      if (matchedSnoozeIds.has(id)) return;
+      const until = getSnoozeUntil(snzRec);
+      if (!until || until <= refDate) return;
+      snoozedTodos.push({
+        id,
+        isCustom: false,
+        title: (typeof snzRec === "object" && snzRec?.title) ? snzRec.title : id,
+        subject: (typeof snzRec === "object" && snzRec?.subject) ? snzRec.subject : "PY",
+        kind: (typeof snzRec === "object" && snzRec?.kind) ? snzRec.kind : "SNOOZED",
+        until,
+        daysUntil: daysBetween(refDate, until),
+        snoozed: true,
+      });
+    });
+
+    // Include custom tasks pushed to a future date (e.g., snoozed custom tasks)
+    (state.customTodos || [])
+      .filter((t) => !t.done && t.date > refDate)
+      .forEach((t) => {
+        snoozedTodos.push({
+          id: t.id,
+          isCustom: true,
+          title: t.title,
+          subject: t.subject || "PY",
+          kind: `CUSTOM · ${t.priority}`,
+          until: t.date,
+          daysUntil: daysBetween(refDate, t.date),
+          snoozed: true,
+        });
+      });
+
+    snoozedTodos.sort((a, b) => a.until.localeCompare(b.until));
 
     // Include tasks checked off earlier today that dropped out after reprioritization / mastery upgrade
     Object.entries(dayDoneMap).forEach(([id, rec]) => {
@@ -1603,6 +1653,7 @@
       total: totalToday,
       activeCount: dailyTodos.length,
       doneCount: doneToday,
+      snoozedCount: snoozedTodos.length,
       overflowCount: Math.max(0, activeTodos.length - dailyCap),
       pct: totalToday > 0 ? Math.round((doneToday / totalToday) * 100) : 0,
       streakDays,
@@ -1696,6 +1747,7 @@
       queue: dedupQueue.slice(0, 12),
       dailyTodos,
       completedToday,
+      snoozedTodos,
       todoSummary,
       backlogCount: backlog.length,
       upcomingSessions: upcomingSessions.slice(0, 12),

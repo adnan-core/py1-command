@@ -155,6 +155,8 @@
       todoDone: {},
       // customTodos = [{ id, date, subject, priority: 'CRITICAL'|'HIGH'|'NORMAL', title, note, done, createdAt, doneAt }]
       customTodos: [],
+      // todoSnooze[taskId] = { until: 'YYYY-MM-DD', title, subject, kind }
+      todoSnooze: {},
       // seededCalendarIds tracks official calendar exams already imported (so user deletions stay deleted!)
       seededCalendarIds: [],
     };
@@ -175,6 +177,7 @@
       exams: Array.isArray(raw.exams) ? raw.exams : [],
       todoDone: raw.todoDone && typeof raw.todoDone === "object" ? raw.todoDone : {},
       customTodos: Array.isArray(raw.customTodos) ? raw.customTodos : [],
+      todoSnooze: raw.todoSnooze && typeof raw.todoSnooze === "object" ? raw.todoSnooze : {},
       seededCalendarIds: Array.isArray(raw.seededCalendarIds) ? raw.seededCalendarIds : [],
       attendance: {
         AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
@@ -467,6 +470,38 @@
     save();
   }
 
+  function setTodoSnooze(taskMeta, untilDate) {
+    if (!taskMeta || !taskMeta.id) return;
+    if (!state.todoSnooze || typeof state.todoSnooze !== "object") state.todoSnooze = {};
+    if (!untilDate) {
+      delete state.todoSnooze[taskMeta.id];
+    } else if (taskMeta.isCustom) {
+      const item = (state.customTodos || []).find((t) => t.id === taskMeta.id);
+      if (item) item.date = untilDate;
+      delete state.todoSnooze[taskMeta.id];
+    } else {
+      state.todoSnooze[taskMeta.id] = {
+        until: untilDate,
+        title: String(taskMeta.title || "").trim(),
+        subject: taskMeta.subject || "PY",
+        kind: String(taskMeta.kind || "").trim(),
+      };
+    }
+    save();
+  }
+
+  function wakeTodo(taskId, isCustom) {
+    if (!taskId) return;
+    if (isCustom) {
+      const item = (state.customTodos || []).find((t) => t.id === taskId);
+      if (item) item.date = getRefDate();
+    }
+    if (state.todoSnooze && state.todoSnooze[taskId]) {
+      delete state.todoSnooze[taskId];
+    }
+    save();
+  }
+
   function exportJSON() {
     return JSON.stringify(state, null, 2);
   }
@@ -508,6 +543,8 @@
     addCustomTodo,
     toggleCustomTodo,
     deleteCustomTodo,
+    setTodoSnooze,
+    wakeTodo,
     exportJSON,
     importJSON,
     saveSnapshot,

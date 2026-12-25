@@ -38,6 +38,7 @@
     marksSubj: "ALL",
     // Daily to-do UI
     showDoneToday: true,
+    showSnoozed: false,
     showCoach: false,
   };
 
@@ -647,11 +648,16 @@
     } else if (task.category === "WEAKNESS") {
       footBtns.push(`<button class="btn btn-primary" id="tdmOpenMarksBtn">Open Marks &amp; Judge</button>`);
     }
+    if (!task.done) {
+      footBtns.push(`<button class="btn" id="tdmSnoozeBtn">Snooze</button>`);
+    }
     footBtns.push(`<button class="btn" id="tdmCloseBtn">Close</button>`);
 
     openModal("To-Do Breakdown · What to Cover", parts.join(""), footBtns.join(""));
 
     document.getElementById("tdmCloseBtn").onclick = closeModal;
+    const tdmSnz = document.getElementById("tdmSnoozeBtn");
+    if (tdmSnz) tdmSnz.onclick = () => { closeModal(); openSnoozeModal(task, ev); };
     const op = document.getElementById("tdmOpenPrimaryBtn");
     if (op && primaryComp) op.onclick = () => { closeModal(); openCompModal(primaryComp.code); };
     const opy = document.getElementById("tdmOpenPyqBtn");
@@ -673,6 +679,60 @@
         openCompModal(cd);
       };
     });
+  }
+
+  function openSnoozeModal(task, ev) {
+    if (!task) return;
+    const ref = ev?.refDate || Store.getRefDate();
+    const presets = [1, 2, 3, 5, 7];
+    const body = `
+      <div class="callout" style="font-size:12px;">
+        Snoozing hides this task until the return date (it is <strong>not</strong> marked done). It automatically comes back in priority order on that day.
+      </div>
+      <div>
+        <div class="label">Task</div>
+        <div style="font-size:13.5px;font-weight:700;">${esc(task.title)}</div>
+        <div class="row-meta" style="margin-top:4px;">${subjBadge(task.subject)}<span class="badge">${esc(task.kind || "TASK")}</span></div>
+      </div>
+      <div>
+        <div class="label">Snooze For</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${presets.map((d) => {
+            const target = Engine.addDaysISO(ref, d);
+            return `<button class="btn btn-sm" data-snz-days="${d}">${d === 1 ? "1 day (Tomorrow)" : `${d} days`} · ${esc(fmtDateShort(target))}</button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div>
+        <label class="label" for="snzCustomDate">Or Pick a Return Date</label>
+        <input class="input mono" type="date" id="snzCustomDate" min="${esc(Engine.addDaysISO(ref, 1))}" value="${esc(Engine.addDaysISO(ref, 2))}">
+      </div>
+    `;
+    openModal("Snooze To-Do Task", body, `
+      <button class="btn" id="snzCancel">Cancel</button>
+      <button class="btn btn-primary" id="snzSave">Snooze Until Date</button>
+    `);
+    document.getElementById("snzCancel").onclick = closeModal;
+    const applySnooze = (targetDate) => {
+      if (!targetDate || targetDate <= ref) {
+        toast("Pick a future date");
+        return;
+      }
+      Store.setTodoSnooze(task, targetDate);
+      const diff = Engine.daysBetween(ref, targetDate);
+      toast(`Snoozed for ${diff}d (back ${fmtDateShort(targetDate)})`);
+      closeModal();
+      render();
+    };
+    document.querySelectorAll("[data-snz-days]").forEach((btn) => {
+      btn.onclick = () => {
+        const d = Number(btn.getAttribute("data-snz-days"));
+        applySnooze(Engine.addDaysISO(ref, d));
+      };
+    });
+    document.getElementById("snzSave").onclick = () => {
+      applySnooze(document.getElementById("snzCustomDate").value);
+    };
   }
 
   function openCompModal(code) {
@@ -1530,7 +1590,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v12</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v13</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1706,6 +1766,7 @@
                     </div>
                   </div>
                   <div class="todo-actions">
+                    <button class="btn btn-xs" data-todo-snooze="${esc(q.id)}" title="Snooze for a few days">Snooze</button>
                     ${!q.isCustom ? `<button class="btn btn-xs" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>` : `<button class="btn btn-xs btn-danger" data-todo-del="${esc(q.id)}" title="Delete custom task">Del</button>`}
                   </div>
                 </div>
@@ -1755,6 +1816,32 @@
                   </div>
                 `;
                 }).join("")}
+              </div>
+            ` : ""}
+          ` : ""}
+
+          ${ev.snoozedTodos && ev.snoozedTodos.length ? `
+            <div class="todo-done-head">
+              <span class="label" style="margin:0;">Snoozed (${ev.snoozedTodos.length})</span>
+              <button class="btn btn-xs" id="toggleSnoozedBtn">${ui.showSnoozed ? "Hide" : "Show"}</button>
+            </div>
+            ${ui.showSnoozed ? `
+              <div class="list-stack" style="margin-top:8px;">
+                ${ev.snoozedTodos.map((s) => `
+                  <div class="todo-row" style="opacity:0.86;">
+                    <div class="todo-main">
+                      <div class="todo-title" style="font-size:12.5px;">${esc(s.title)}</div>
+                      <div class="row-meta">
+                        ${subjBadge(s.subject)}
+                        <span class="badge badge-cold">Back ${esc(fmtDateShort(s.until))} (${s.daysUntil}d)</span>
+                        <span class="badge">${esc(s.kind)}</span>
+                      </div>
+                    </div>
+                    <div class="todo-actions">
+                      <button class="btn btn-xs" data-todo-wake="${esc(s.id)}" data-wake-custom="${s.isCustom ? "1" : "0"}" title="Bring back to today's list">Wake</button>
+                    </div>
+                  </div>
+                `).join("")}
               </div>
             ` : ""}
           ` : ""}
@@ -2729,6 +2816,8 @@
     });
     const tDoneBtn = document.getElementById("toggleDoneTodayBtn");
     if (tDoneBtn) tDoneBtn.onclick = () => { ui.showDoneToday = !ui.showDoneToday; render(); };
+    const tSnzBtn = document.getElementById("toggleSnoozedBtn");
+    if (tSnzBtn) tSnzBtn.onclick = () => { ui.showSnoozed = !ui.showSnoozed; render(); };
     const tCoachBtn = document.getElementById("toggleCoachBtn");
     if (tCoachBtn) tCoachBtn.onclick = () => { ui.showCoach = !ui.showCoach; render(); };
     document.querySelectorAll("[data-jump-subj-cbme]").forEach((card) => {
@@ -2777,6 +2866,28 @@
           ev.completedToday.find((x) => x.id === id) ||
           ev.queue.find((x) => x.id === id);
         if (task) openTodoDetailModal(task, ev);
+      };
+    });
+
+    document.querySelectorAll("[data-todo-snooze]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-todo-snooze");
+        const task =
+          ev.dailyTodos.find((x) => x.id === id) ||
+          ev.queue.find((x) => x.id === id);
+        if (task) openSnoozeModal(task, ev);
+      };
+    });
+
+    document.querySelectorAll("[data-todo-wake]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-todo-wake");
+        const isCustom = btn.getAttribute("data-wake-custom") === "1";
+        Store.wakeTodo(id, isCustom);
+        toast("Task brought back to today's list");
+        render();
       };
     });
 
