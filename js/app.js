@@ -280,6 +280,8 @@
 
   // High-precision clinical-correlate & wording bridge for NMC CBME 2024
   const CBME_SYNONYMS = [
+    { re: /\bgeneral histology\b/, codes: ["AN65.1", "AN66.1", "AN67.1", "AN68.1", "AN70.2", "AN71.1", "AN71.2"], phrases: ["epithelium", "connective tissue", "cartilage"] },
+    { re: /\bupper limb\b/, codes: ["AN10.3", "AN10.6", "AN10.13", "AN11.4", "AN12.4", "AN12.8", "AN12.13"], phrases: ["brachial plexus", "carpal tunnel", "claw hand", "wrist drop"] },
     { re: /\bradial nerve\b/, codes: ["AN11.4", "AN12.13", "AN12.12"], phrases: ["saturday night paralysis", "wrist drop"] },
     { re: /\bulnar nerve\b/, codes: ["AN12.8", "AN12.7"], phrases: ["claw hand"] },
     { re: /\bmedian nerve\b|\bcarpal tunnel\b/, codes: ["AN12.4", "AN12.3"], phrases: ["carpal tunnel syndrome"] },
@@ -447,7 +449,7 @@
     // Header tags
     parts.push(`
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        ${task.priority ? `<span class="prio-tag ${task.priority >= 115 ? "hi" : ""}">P${task.priority}</span>` : ""}
+        ${task.priority ? `<span class="prio-tag ${esc(task.gradeCls || "")}" title="${esc(task.gradeLabel || "")} (score ${task.priority})">${esc(task.grade || Engine.priorityGrade(task.priority).grade)}</span>` : ""}
         ${subjBadge(task.subject)}
         <span class="badge ${task.done ? "badge-ok" : (task.kindCls || "")}">${esc(task.done ? "DONE" : (task.kind || "TASK"))}</span>
       </div>
@@ -598,7 +600,7 @@
           </div>
         `);
       }
-      const relComps = findCompetenciesForText(task.subject, task.filterText, 5);
+      const relComps = findCompetenciesForText(task.subject, task.filterText, 7);
       if (relComps.length) {
         parts.push(`
           <div>
@@ -1426,9 +1428,9 @@
         <div>
           <label class="label" for="tdPrio">Priority</label>
           <select class="select" id="tdPrio">
-            <option value="CRITICAL">Critical (P148 — urgent)</option>
-            <option value="HIGH" selected>High (P108)</option>
-            <option value="NORMAL">Normal (P78)</option>
+            <option value="CRITICAL">SS — Urgent / Critical</option>
+            <option value="HIGH" selected>A — High Priority</option>
+            <option value="NORMAL">D — Normal</option>
           </select>
         </div>
         <div>
@@ -1528,7 +1530,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v9</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v12</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1673,11 +1675,24 @@
           </div>
 
           <div class="bar" style="margin-bottom:8px;"><div class="bar-fill ${ev.todoSummary.pct >= 80 ? "ok" : ""}" style="width:${ev.todoSummary.pct}%"></div></div>
+          <div class="grade-legend">
+            <span class="muted">Priority:</span>
+            <span class="prio-tag grade-sss" title="Exam today/tomorrow">SSS</span>
+            <span class="prio-tag grade-ss" title="Exam 2–3d / Critical custom">SS</span>
+            <span class="prio-tag grade-s" title="Exam ≤7d / Pass-risk weak area">S</span>
+            <span class="prio-tag grade-a" title="Weak area / High custom / Exam ≤14d">A</span>
+            <span class="prio-tag grade-b" title="Core backlog / 1W ahead">B</span>
+            <span class="prio-tag grade-c" title="Taught backlog / HOT PYQ">C</span>
+            <span class="prio-tag grade-d" title="Spaced revision / Normal task">D</span>
+            <span class="prio-tag grade-e" title="Optional practice">E</span>
+            <span class="muted" style="margin-left:auto;">Mixed AN/PY/BC</span>
+          </div>
           ${ev.priorityReason ? `<div class="callout ${ev.nextExam && ev.nextExam.daysLeft <= 1 ? "callout-danger" : ev.isVacation ? "callout-warn" : ""}" style="margin-bottom:10px;font-size:11.5px;">${esc(ev.priorityReason)}</div>` : ""}
 
           <div class="list-stack">
             ${ev.dailyTodos.length ? ev.dailyTodos.map((q) => {
               const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
+              const gr = q.grade ? q : { ...q, ...Engine.priorityGrade(q.priority) };
               return `
                 <div class="todo-row todo-clickable ${rowAccent}" data-todo-open="${esc(q.id)}" title="Click to see competency details to cover">
                   <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" ${q.done ? "checked" : ""} aria-label="Mark done">
@@ -1685,7 +1700,7 @@
                     <div class="todo-title">${esc(q.title)}</div>
                     <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(q.reason)}</div>
                     <div class="row-meta">
-                      <span class="prio-tag ${q.priority >= 115 ? "hi" : ""}">P${q.priority}</span>
+                      <span class="prio-tag ${esc(gr.gradeCls)}" title="${esc(gr.gradeLabel)} (score ${q.priority})">${esc(gr.grade)}</span>
                       ${subjBadge(q.subject)}
                       <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
                     </div>

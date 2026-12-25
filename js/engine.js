@@ -619,6 +619,87 @@
     return isUrgentSubj ? 14 : 21;
   }
 
+  function priorityGrade(score) {
+    const s = Math.round(Number(score) || 0);
+    if (s >= 150) return { grade: "SSS", gradeLabel: "Do first · Exam today/tomorrow", gradeCls: "grade-sss" };
+    if (s >= 130) return { grade: "SS", gradeLabel: "Urgent · Exam 2–3d or Critical task", gradeCls: "grade-ss" };
+    if (s >= 112) return { grade: "S", gradeLabel: "High risk · Exam ≤7d or Pass-risk weak area", gradeCls: "grade-s" };
+    if (s >= 98) return { grade: "A", gradeLabel: "High · Weak area, High custom, or Exam ≤14d", gradeCls: "grade-a" };
+    if (s >= 88) return { grade: "B", gradeLabel: "Important · Core backlog or 1W ahead", gradeCls: "grade-b" };
+    if (s >= 80) return { grade: "C", gradeLabel: "Standard · Taught backlog or HOT PYQ", gradeCls: "grade-c" };
+    if (s >= 73) return { grade: "D", gradeLabel: "Routine · Spaced revision or Normal task", gradeCls: "grade-d" };
+    return { grade: "E", gradeLabel: "Optional · Extra practice", gradeCls: "grade-e" };
+  }
+
+  /** Build a balanced daily checklist: keep SSS/SS emergencies at top,
+   *  then diversify across subjects (AN/PY/BC) and task categories so you always have options. */
+  function diversifyDailyTodos(activeTodos, cap) {
+    const limit = Math.max(1, Number(cap) || 10);
+    if (activeTodos.length <= 1) return activeTodos.slice(0, limit);
+
+    const pinned = activeTodos.filter((t) => t.priority >= 130);
+    const pool = activeTodos.filter((t) => t.priority < 130).slice();
+
+    const picked = pinned.slice(0, limit);
+    if (picked.length >= limit || !pool.length) return picked;
+
+    const subjCounts = {};
+    const catCounts = {};
+    picked.forEach((t) => {
+      subjCounts[t.subject] = (subjCounts[t.subject] || 0) + 1;
+      catCounts[t.category] = (catCounts[t.category] || 0) + 1;
+    });
+
+    // Pass 1: guarantee at least 1 task from each available subject (highest-ranked per subject)
+    const availSubjs = SUBJECTS.filter((s) => pool.some((t) => t.subject === s) && !subjCounts[s]);
+    // Order missing subjects by their highest-priority available item
+    availSubjs.sort((a, b) => {
+      const pa = pool.find((t) => t.subject === a)?.priority || 0;
+      const pb = pool.find((t) => t.subject === b)?.priority || 0;
+      return pb - pa;
+    });
+    for (const s of availSubjs) {
+      if (picked.length >= limit) break;
+      const idx = pool.findIndex((t) => t.subject === s);
+      if (idx >= 0) {
+        const [item] = pool.splice(idx, 1);
+        picked.push(item);
+        subjCounts[item.subject] = (subjCounts[item.subject] || 0) + 1;
+        catCounts[item.category] = (catCounts[item.category] || 0) + 1;
+      }
+    }
+
+    // Pass 2: greedily pick next best item with diversity bonus across subjects & categories
+    while (picked.length < limit && pool.length) {
+      const last = picked[picked.length - 1];
+      let bestIdx = 0;
+      let bestEff = -Infinity;
+      for (let i = 0; i < pool.length; i++) {
+        const cand = pool[i];
+        const sCnt = subjCounts[cand.subject] || 0;
+        const cCnt = catCounts[cand.category] || 0;
+        let eff = cand.priority;
+        eff -= sCnt * 9; // spread across AN / PY / BC
+        eff -= cCnt * 7; // spread across WEAKNESS / PYQ / BACKLOG / REVISION / AHEAD
+        if (last && cand.subject === last.subject) eff -= 12; // avoid consecutive same subject
+        if (last && cand.category === last.category) eff -= 10; // avoid consecutive same kind
+        if (eff > bestEff) {
+          bestEff = eff;
+          bestIdx = i;
+        }
+      }
+      const [chosen] = pool.splice(bestIdx, 1);
+      picked.push(chosen);
+      subjCounts[chosen.subject] = (subjCounts[chosen.subject] || 0) + 1;
+      catCounts[chosen.category] = (catCounts[chosen.category] || 0) + 1;
+    }
+
+    // Keep pinned SSS/SS strictly first; show diverse mix in descending grade order (interleaved smoothly)
+    const head = picked.filter((t) => t.priority >= 130);
+    const tail = picked.filter((t) => t.priority < 130);
+    return [...head, ...tail];
+  }
+
   function addDaysISO(iso, deltaDays) {
     const dt = new Date(iso + "T00:00:00");
     dt.setDate(dt.getDate() + deltaDays);
@@ -1458,12 +1539,15 @@
     const matchedDoneIds = new Set();
 
     dedupQueue.forEach((item) => {
+      const pScore = Math.round(item.priority);
+      const gr = priorityGrade(pScore);
+      const enriched = { ...item, priority: pScore, ...gr };
       const rec = dayDoneMap[item.id];
       if (rec && rec.done) {
         matchedDoneIds.add(item.id);
-        completedToday.push({ ...item, done: true, doneAt: rec.doneAt || "" });
+        completedToday.push({ ...enriched, done: true, doneAt: rec.doneAt || "" });
       } else {
-        activeTodos.push({ ...item, done: false });
+        activeTodos.push({ ...enriched, done: false });
       }
     });
 
@@ -1490,7 +1574,7 @@
       });
     });
 
-    const dailyTodos = activeTodos.slice(0, dailyCap);
+    const dailyTodos = diversifyDailyTodos(activeTodos, dailyCap);
     const totalToday = dailyTodos.length + completedToday.length;
     const doneToday = completedToday.length;
 
@@ -1639,6 +1723,7 @@
     buildICS,
     daysBetween,
     addDaysISO,
+    priorityGrade,
     recallIntervalDays,
     extractBatchText,
     parseCodesFromText,
