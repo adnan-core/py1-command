@@ -255,41 +255,187 @@
   /* -----------------------------------------------------------------------
    * MODALS: Competency Drawer, Marks Logger, Settings/Backup, Study Timer
    * ----------------------------------------------------------------------- */
-  function findCompetenciesForText(subj, text, limit) {
-    const comps = ui.data?.competencies?.competencies || [];
-    const codeHits = Engine.parseCodesFromText(text || "");
-    const found = [];
-    const seen = new Set();
-    codeHits.forEach((code) => {
-      const c = comps.find((x) => x.code === code);
-      if (c && !seen.has(c.code)) { seen.add(c.code); found.push(c); }
-    });
-    if (found.length >= (limit || 6)) return found.slice(0, limit || 6);
-
-    const stop = new Set(["about", "above", "after", "again", "against", "among", "apply", "basic", "being", "below", "between", "causes", "clinical", "common", "compare", "concept", "define", "describe", "different", "discuss", "effect", "effects", "enumerate", "explain", "features", "function", "functions", "general", "given", "human", "identify", "important", "including", "level", "mechanism", "medical", "methods", "normal", "notes", "other", "overview", "parts", "patient", "physiological", "physiology", "anatomy", "biochemistry", "principles", "process", "properties", "relation", "relations", "role", "short", "state", "structure", "system", "their", "these", "those", "types", "under", "using", "value", "values", "which", "while", "write", "factor", "factors"]);
-    const tokens = String(text || "")
+  function normMedText(s) {
+    return String(s || "")
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 4 && !stop.has(t));
-    if (!tokens.length) return found;
+      .replace(/[–—\-\/(),.;:]+/g, " ")
+      .replace(/\bhaem/g, "hem")
+      .replace(/\banaem/g, "anem")
+      .replace(/\boedema/g, "edema")
+      .replace(/\bfoet/g, "fet")
+      .replace(/\boesophag/g, "esophag")
+      .replace(/\bpaediat/g, "pediat")
+      .replace(/\bdiarrhoe/g, "diarrhe")
+      .replace(/\banaesthe/g, "anesthe")
+      .replace(/\bglycaem/g, "glycem")
+      .replace(/\blipidaem/g, "lipidem")
+      .replace(/\bischaem/g, "ischem")
+      .replace(/\bleuc/g, "leuk")
+      .replace(/\btumour/g, "tumor")
+      .replace(/\bfibre/g, "fiber")
+      .replace(/\bcentre/g, "center")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  // High-precision clinical-correlate & wording bridge for NMC CBME 2024
+  const CBME_SYNONYMS = [
+    { re: /\bradial nerve\b/, codes: ["AN11.4", "AN12.13", "AN12.12"], phrases: ["saturday night paralysis", "wrist drop"] },
+    { re: /\bulnar nerve\b/, codes: ["AN12.8", "AN12.7"], phrases: ["claw hand"] },
+    { re: /\bmedian nerve\b|\bcarpal tunnel\b/, codes: ["AN12.4", "AN12.3"], phrases: ["carpal tunnel syndrome"] },
+    { re: /\baxillary nerve\b|\bshoulder dislocation\b/, codes: ["AN10.13", "AN10.12"], phrases: ["injury to axillary nerve", "shoulder joint"] },
+    { re: /\bbrachial plexus\b|\berb\b|\bklumpke\b/, codes: ["AN10.3", "AN10.5", "AN10.6"], phrases: ["brachial plexus", "erb", "klumpke"] },
+    { re: /\bwinging of scapula\b|\blong thoracic\b/, codes: ["AN10.11"], phrases: ["serratus anterior"] },
+    { re: /\bmastication\b|\btemporomandibular\b|\btmj\b/, codes: ["AN33.2", "AN33.3", "AN33.5"], phrases: ["temporomandibular joint", "muscles of mastication"] },
+    { re: /\bfacial nerve\b|\bbell\b/, codes: ["AN28.4", "AN28.7"], phrases: ["facial nerve", "facial nerve palsy"] },
+    { re: /\bparotid\b/, codes: ["AN28.9", "AN28.10"], phrases: ["parotid"] },
+    { re: /\bthyroid\b/, codes: ["AN35.2"], phrases: ["thyroid gland"] },
+    { re: /\bcavernous sinus\b/, codes: ["AN30.3"], phrases: ["cavernous sinus"] },
+    { re: /\bkaryotyp|\bchromosomal abnormal|\bchromosomal aberr/, codes: ["AN73.2", "AN75.5", "AN75.1"], phrases: ["karyotyping", "chromosomal aberrations"] },
+    { re: /\bdown syndrome\b|\bturner\b|\bklinefelter\b/, codes: ["AN75.3"], phrases: ["down syndrome", "turner", "klinefelter"] },
+    { re: /\bgametogenes|\bspermatogenes|\boogenes/, codes: ["AN77.3"], phrases: ["gametogenesis", "spermatogenesis", "oogenesis"] },
+    { re: /\bplacenta\b|\btrophoblast\b|\bdecidua\b/, codes: ["AN80.1", "AN80.3"], phrases: ["placenta"] },
+    { re: /\berythropoies/, codes: ["PY2.4"], phrases: ["erythropoiesis"] },
+    { re: /\bhemostas|\bcoagulation\b|\bclotting\b|\bfibrinolys/, codes: ["PY2.9"], phrases: ["hemostasis", "coagulation"] },
+    { re: /\bblood group|\btransfusion\b|\berythroblastosis/, codes: ["PY2.10", "PY2.11"], phrases: ["blood group"] },
+    { re: /\bresting membrane potential\b|\brmp\b/, codes: ["PY1.7"], phrases: ["resting membrane potential"] },
+    { re: /\baction potential\b/, codes: ["PY1.7", "PY3.7"], phrases: ["action potential"] },
+    { re: /\bexcitation contraction\b|\bsarcomere\b|\bsliding filament\b/, codes: ["PY3.7"], phrases: ["molecular basis of muscle contraction"] },
+    { re: /\bmyasthenia\b|\bneuromuscular junction\b|\bnmj\b/, codes: ["PY3.5", "PY3.4"], phrases: ["myasthenia gravis", "neuromuscular junction"] },
+    { re: /\bcardiac cycle\b|\bwiggers\b/, codes: ["PY5.4"], phrases: ["cardiac cycle"] },
+    { re: /\bcardiac output\b|\bfrank starling\b/, codes: ["PY5.10"], phrases: ["cardiac output"] },
+    { re: /\bparkinson|\bbasal ganglia\b/, codes: ["PY10.12"], phrases: ["basal ganglia"] },
+    { re: /\baphasia\b/, codes: ["PY10.18"], phrases: ["clinical alterations in speech"] },
+    { re: /\bcushing|\baddison|\badrenal cortex\b|\bcortisol\b/, codes: ["PY8.4"], phrases: ["adrenal"] },
+    { re: /\bhypoparathyroid|\bhyperparathyroid|\bparathyroid\b/, codes: ["PY8.5"], phrases: ["parathyroid"] },
+    { re: /\bplacenta\b/, codes: ["PY9.7"], phrases: ["pregnancy"] },
+    { re: /\becg\b|\belectrocardiogra/, codes: ["PY5.5", "PY5.6"], phrases: ["ecg", "electrocardiogram"] },
+    { re: /\bbaroreceptor|\bblood pressure regulation\b|\brenin angiotensin\b/, codes: ["PY5.11"], phrases: ["regulation of blood pressure", "factors affecting blood pressure"] },
+    { re: /\bcoronary circulation\b|\bcerebral circulation\b|\bregional circulation\b/, codes: ["PY5.12"], phrases: ["regional circulation"] },
+    { re: /\benzyme inhibition\b|\bcompetitive\b|\bnon competitive\b|\bmichaelis\b/, codes: ["BC2.3"], phrases: ["enzyme inhibition"] },
+    { re: /\bisoenzym|\bldh\b|\bck mb\b|\bcardiac marker|\bserum enzyme/, codes: ["BC2.4", "BC2.5", "BC2.1"], phrases: ["isoenzyme", "serum enzymes"] },
+    { re: /\bblood glucose\b|\bdiabetes mellitus\b|\bhba1c\b|\bglucose homeostasis\b|\bhyperglycemia\b/, codes: ["BC3.5"], phrases: ["blood glucose regulation", "glucose homeostasis"] },
+    { re: /\bglycolysis\b|\bgluconeogenes|\bhmp shunt\b|\btca cycle\b|\bkrebs\b|\bcitri/, codes: ["BC3.3", "BC3.4"], phrases: ["glycolysis", "gluconeogenesis", "hmp", "tca"] },
+    { re: /\bglycogen\b|\bglycogenos|\bglycogenolys|\bvon gierke\b/, codes: ["BC3.3"], phrases: ["glycogen"] },
+    { re: /\bketone\b|\bketos|\bketoacidos|\bketogenes/, codes: ["BC4.3"], phrases: ["ketone bodies", "fatty acid oxidation"] },
+    { re: /\bbeta oxidation\b|\bfatty acid oxidation\b|\bcarnitine\b/, codes: ["BC4.3"], phrases: ["fatty acid oxidation"] },
+    { re: /\blipoprotein|\bldl\b|\bhdl\b|\bchylomicron|\batheroscleros/, codes: ["BC4.5", "BC4.4"], phrases: ["lipoprotein", "cholesterol"] },
+    { re: /\bammonia\b|\burea cycle\b|\bhyperammonem/, codes: ["BC5.6"], phrases: ["detoxification of ammonia", "ammonia toxicity"] },
+    { re: /\bcatecholamine|\bphenylalanine\b|\btyrosine\b|\btryptophan\b|\bserotonin\b|\bniacin\b/, codes: ["BC5.7"], phrases: ["specialized products", "phenylalanine", "tyrosine", "tryptophan"] },
+    { re: /\bprostaglandin|\beicosanoid|\baspirin\b/, codes: ["BC4.6"], phrases: ["eicosanoids"] },
+    { re: /\bphospholipid|\bsurfactant\b|\blecithin\b/, codes: ["BC4.1"], phrases: ["classes of lipids"] },
+    { re: /\bporphyr|\bheme synthes|\bhem synthes|\bjaundice\b|\bbilirubin\b|\bvan den bergh\b/, codes: ["BC5.8", "BC14.13"], phrases: ["haem", "bilirubin", "jaundice"] },
+    { re: /\belectron transport\b|\boxidative phosphorylat|\bchemiosmotic\b/, codes: ["BC7.2"], phrases: ["electron transport", "oxidative phosphorylation"] },
+    { re: /\bacid base\b|\bmetabolic acidos|\bmetabolic alkalos|\brespiratory acidos|\banion gap\b/, codes: ["BC9.3"], phrases: ["normal ph", "acid base"] },
+    { re: /\bvitamin d\b|\bvitamin a\b|\bvitamin b12\b|\bfolate\b|\bfolic acid\b|\bthiamine\b|\bvitamin c\b|\bvitamin k\b|\bvitamin\b/, codes: ["BC8.1"], phrases: ["vitamin"] },
+    { re: /\bgout\b|\bpurine\b|\bhyperuricem|\bpyrimidine\b|\bsalvage\b/, codes: ["BC10.2", "BC10.3"], phrases: ["purines", "salvage pathway"] },
+    { re: /\btranslation\b|\btranscription\b|\breplication\b|\blac operon\b|\brecombinant dna\b|\bpcr\b/, codes: ["BC10.4", "BC10.7"], phrases: ["replication", "transcription", "translation", "pcr"] },
+  ];
+
+  const _idfCache = {};
+  function getSubjectIdf(subj) {
+    if (_idfCache[subj]) return _idfCache[subj];
+    const comps = (ui.data?.competencies?.competencies || []).filter((c) => !subj || c.subject === subj);
+    const df = {};
+    comps.forEach((c) => {
+      const seen = new Set(normMedText(`${c.topicTitle} ${c.description}`).split(" ").filter((t) => t.length >= 3));
+      seen.forEach((t) => { df[t] = (df[t] || 0) + 1; });
+    });
+    const N = Math.max(1, comps.length);
+    const idf = {};
+    Object.keys(df).forEach((t) => {
+      idf[t] = Math.log((N + 1) / (df[t] + 1)) + 0.5;
+    });
+    _idfCache[subj] = idf;
+    return idf;
+  }
+
+  function findCompetenciesForText(subj, text, limit) {
+    const maxOut = limit || 4;
+    const comps = (ui.data?.competencies?.competencies || []).filter((c) => !subj || c.subject === subj);
+    const normQ = normMedText(text);
+    if (!normQ) return [];
+
+    const idf = getSubjectIdf(subj);
+    const stop = new Set([
+      "about", "above", "after", "again", "against", "among", "apply", "basic", "being", "below", "between",
+      "causes", "clinical", "common", "compare", "concept", "define", "describe", "different", "discuss",
+      "effect", "effects", "enumerate", "examples", "explain", "features", "function", "functions", "general",
+      "given", "human", "identify", "important", "including", "level", "mechanism", "medical", "methods",
+      "normal", "notes", "other", "overview", "parts", "patient", "physiological", "physiology", "anatomy",
+      "biochemistry", "principles", "process", "properties", "regulation", "relation", "relations", "role",
+      "short", "significance", "state", "structure", "synthesis", "system", "their", "these", "those",
+      "types", "under", "using", "value", "values", "which", "while", "write", "factor", "factors",
+      "disorder", "disorders", "disease", "diseases", "syndrome", "basis", "pathway", "pathways", "metabolism",
+    ]);
+
+    const exactCodes = new Set(Engine.parseCodesFromText(text || ""));
+    const synCodes = new Set();
+    const synPhrases = [];
+    CBME_SYNONYMS.forEach((syn) => {
+      if (syn.re.test(normQ)) {
+        (syn.codes || []).forEach((cd) => { if (!subj || cd.startsWith(subj)) synCodes.add(cd); });
+        (syn.phrases || []).forEach((ph) => synPhrases.push(normMedText(ph)));
+      }
+    });
+
+    // Extract unique non-stop tokens + bigrams from topic text ONLY
+    const qTokens = Array.from(new Set(normQ.split(" ").filter((t) => t.length >= 3 && !stop.has(t))));
+    const rawWords = normQ.split(" ").filter((t) => t.length >= 3);
+    const bigrams = [];
+    for (let i = 0; i < rawWords.length - 1; i++) {
+      if (stop.has(rawWords[i]) && stop.has(rawWords[i + 1])) continue;
+      bigrams.push(`${rawWords[i]} ${rawWords[i + 1]}`);
+    }
 
     const scored = [];
     comps.forEach((c) => {
-      if (subj && c.subject !== subj) return;
-      if (seen.has(c.code)) return;
-      const hay = `${c.topicTitle} ${c.description}`.toLowerCase();
+      const descNorm = normMedText(c.description);
+      const titleNorm = normMedText(c.topicTitle);
+      const fullNorm = `${titleNorm} ${descNorm}`;
       let score = 0;
-      tokens.forEach((tok) => {
-        if (hay.includes(tok)) score += c.topicTitle.toLowerCase().includes(tok) ? 3 : 1;
+
+      if (exactCodes.has(c.code)) score += 100;
+      if (synCodes.has(c.code)) score += 45;
+
+      synPhrases.forEach((ph) => {
+        if (ph && descNorm.includes(ph)) score += 20;
       });
-      if (score >= 2) scored.push({ comp: c, score: score + (c.core ? 0.5 : 0) });
+
+      // Exact bigram match in description (very high precision!)
+      bigrams.forEach((bg) => {
+        if (descNorm.includes(bg)) score += 12;
+      });
+
+      // IDF-weighted token match (description first; ignore broad topicTitle padding!)
+      let matchedTokens = 0;
+      qTokens.forEach((tok) => {
+        const w = idf[tok] || 0;
+        if (w < 1.3) return; // skip overly common subject-wide words
+        const stem = tok.length >= 6 ? tok.slice(0, tok.length - 2) : tok;
+        const reHit = fullNorm.includes(tok) || (stem.length >= 5 && descNorm.includes(stem));
+        if (reHit) {
+          matchedTokens++;
+          score += descNorm.includes(tok) || (stem.length >= 5 && descNorm.includes(stem)) ? w * 1.6 : w * 0.5;
+        }
+      });
+
+      // Reject weak coincidental single-generic-word matches
+      if (exactCodes.has(c.code) || synCodes.has(c.code) || score >= 6.0 || (matchedTokens >= 1 && score >= 4.2)) {
+        scored.push({ comp: c, score: score + (c.core ? 0.25 : 0) });
+      }
     });
+
     scored.sort((a, b) => b.score - a.score);
-    scored.slice(0, Math.max(0, (limit || 6) - found.length)).forEach((s) => {
-      if (!seen.has(s.comp.code)) { seen.add(s.comp.code); found.push(s.comp); }
-    });
-    return found;
+    if (!scored.length) return [];
+
+    // Keep only genuinely relevant matches relative to the #1 hit (never pad with noise!)
+    const topScore = scored[0].score;
+    const minRel = topScore >= 40 ? Math.max(12, topScore * 0.35) : Math.max(4.5, topScore * 0.55);
+    return scored
+      .filter((s, idx) => idx === 0 || s.score >= minRel)
+      .slice(0, maxOut)
+      .map((s) => s.comp);
   }
 
   function openTodoDetailModal(task, ev) {
@@ -413,7 +559,8 @@
           </div>
         `);
       }
-      const relComps = findCompetenciesForText(task.pyqSubj, `${task.pyqQuery || task.title} ${matchedChap} ${(matchedTopic?.questions || []).map((q) => q.text).slice(0, 2).join(" ")}`, 5);
+      // Match STRICTLY against the PYQ topic title (never pollute with broad chapter name or unrelated Q1!)
+      const relComps = findCompetenciesForText(task.pyqSubj, task.pyqQuery || matchedTopic?.topic || task.title, 4);
       parts.push(`
         <div>
           <div class="label">Related CBME Competencies to Cover (${relComps.length})</div>
