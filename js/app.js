@@ -1590,7 +1590,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v13</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v14</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1794,6 +1794,15 @@
                       <div class="row-meta">
                         ${subjBadge(q.subject)}
                         <span class="badge badge-ok">DONE</span>
+                        ${(() => {
+                          const ar = q.autoRev || st.todoDone?.[ev.refDate]?.[q.id]?.autoRev;
+                          if (!ar) return "";
+                          const isRisk = !!ev.subjectStats[q.subject]?.passRisk;
+                          const iv = ar.type === "pyq"
+                            ? Engine.pyqRecallIntervalDays(ar.nextLevel, isRisk)
+                            : Engine.recallIntervalDays(ar.nextLevel, isRisk);
+                          return `<span class="badge badge-accent">L${ar.prevLevel}→L${ar.nextLevel} · Next ${iv}d</span>`;
+                        })()}
                         <span class="badge">${esc(q.kind)}</span>
                       </div>
                       ${q.targetCode ? `
@@ -1918,11 +1927,13 @@
             ` : `<div class="muted" style="font-size:12px;">No classes in the prior 7 days from <span class="mono">${esc(ev.refDate)}</span>.</div>`}
           </div>
 
-          ${ev.dueRevisions.length ? `
+          ${(ev.dueRevisions.length || (ev.duePyqRevisions && ev.duePyqRevisions.length) || (ev.dueLadderRevisions && ev.dueLadderRevisions.length)) ? `
             <div class="card">
-              <div class="card-head"><h2 class="card-title">Smart Spaced Revision Due (1-3-7-14-21d)</h2></div>
+              <div class="card-head"><h2 class="card-title">Smart Spaced Revision Due (3-7-14-30d)</h2></div>
               <div style="display:flex;flex-wrap:wrap;gap:5px;">
                 ${ev.dueRevisions.map((r) => `<span class="chip-code" data-open-comp="${esc(r.code)}" style="${r.ratio >= 2 ? "border-color:var(--warn);color:var(--warn);" : ""}">${esc(r.code)} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}
+                ${(ev.duePyqRevisions || []).map((r) => `<span class="chip-code" data-ex-open-pyq="${esc(r.topName)}" data-ex-pyq-subj="${esc(r.subj)}" style="border-color:var(--danger);color:var(--danger);">PYQ: ${esc(r.topName.slice(0, 22))} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}
+                ${(ev.dueLadderRevisions || []).map((r) => `<span class="badge badge-accent">${esc(r.title.slice(0, 22))} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}
               </div>
             </div>
           ` : ""}
@@ -2847,12 +2858,24 @@
           ev.completedToday.find((x) => x.id === id) ||
           ev.queue.find((x) => x.id === id);
         if (!task) return;
-        if (task.isCustom) {
-          Store.toggleCustomTodo(id);
+        const res = (task.isCustom && !task.isRevItem)
+          ? Store.toggleCustomTodo(id)
+          : Store.toggleTodoDone(ev.refDate, task);
+        if (res && res.done && res.autoRev) {
+          const ar = res.autoRev;
+          const isRisk = !!ev.subjectStats[task.subject]?.passRisk;
+          const iv = ar.type === "pyq"
+            ? Engine.pyqRecallIntervalDays(ar.nextLevel, isRisk)
+            : Engine.recallIntervalDays(ar.nextLevel, isRisk);
+          const lbl = ar.type === "pyq"
+            ? `PYQ → ${Engine.PYQ_LABELS[ar.nextLevel]}`
+            : ar.type === "comp"
+              ? `${ar.key} → L${ar.nextLevel}`
+              : `Done → L${ar.nextLevel}`;
+          toast(`${lbl} · next review in ${iv}d`);
         } else {
-          Store.toggleTodoDone(ev.refDate, task);
+          toast(cb.checked ? "Marked done for today!" : "Undone — previous level restored");
         }
-        toast(cb.checked ? "Marked done for today!" : "Moved back to active list");
         render();
       };
     });
@@ -2918,7 +2941,7 @@
         ui.pyqChap = "ALL";
         ui.pyqTier = "ALL";
         ui.pyqQuery = btn.getAttribute("data-ex-open-pyq");
-        render();
+        setTab("exam");
       };
     });
 

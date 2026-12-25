@@ -157,6 +157,8 @@
       customTodos: [],
       // todoSnooze[taskId] = { until: 'YYYY-MM-DD', title, subject, kind }
       todoSnooze: {},
+      // revLadder[itemId] = { level: 1..4, revisedAt: 'YYYY-MM-DD', title, subject, kind, isCustom, filterText }
+      revLadder: {},
       // seededCalendarIds tracks official calendar exams already imported (so user deletions stay deleted!)
       seededCalendarIds: [],
     };
@@ -178,6 +180,7 @@
       todoDone: raw.todoDone && typeof raw.todoDone === "object" ? raw.todoDone : {},
       customTodos: Array.isArray(raw.customTodos) ? raw.customTodos : [],
       todoSnooze: raw.todoSnooze && typeof raw.todoSnooze === "object" ? raw.todoSnooze : {},
+      revLadder: raw.revLadder && typeof raw.revLadder === "object" ? raw.revLadder : {},
       seededCalendarIds: Array.isArray(raw.seededCalendarIds) ? raw.seededCalendarIds : [],
       attendance: {
         AN: { ...def.attendance.AN, ...(raw.attendance?.AN || {}) },
@@ -397,12 +400,61 @@
     if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") {
       state.todoDone[day] = {};
     }
+    if (!state.revLadder || typeof state.revLadder !== "object") state.revLadder = {};
     const id = taskMeta.id;
     const prev = state.todoDone[day][id];
+    let result = { done: false, autoRev: null };
+
     if (prev && prev.done) {
+      // Undo check-off cleanly: restore exact prior mastery / PYQ / revision ladder state!
+      const ar = prev.autoRev;
+      if (ar && ar.type === "comp" && ar.key) {
+        const cur = state.mastery[ar.key];
+        const note = cur ? cur.note : "";
+        if (ar.prevLevel === 0 && !note) delete state.mastery[ar.key];
+        else state.mastery[ar.key] = { level: ar.prevLevel, revisedAt: ar.prevDate || "", note };
+      } else if (ar && ar.type === "pyq" && ar.key) {
+        if (ar.prevLevel === 0) delete state.pyqStatus[ar.key];
+        else state.pyqStatus[ar.key] = { level: ar.prevLevel, practicedAt: ar.prevDate || "" };
+      } else if (ar && ar.type === "ladder" && ar.key) {
+        if (!ar.prevRec) delete state.revLadder[ar.key];
+        else state.revLadder[ar.key] = ar.prevRec;
+      }
       delete state.todoDone[day][id];
       if (!Object.keys(state.todoDone[day]).length) delete state.todoDone[day];
+      result = { done: false, autoRev: ar || null };
     } else {
+      // Auto-promote L0->L1->L2->L3->L4 and log today's date for spaced revision (3d->7d->14d->30d)
+      let autoRev = null;
+      if (taskMeta.targetCode) {
+        const code = taskMeta.targetCode;
+        const pRec = state.mastery[code] || { level: 0, revisedAt: "", note: "" };
+        const nextLevel = Math.min(4, (Number(pRec.level) || 0) + 1);
+        state.mastery[code] = { level: nextLevel, revisedAt: day, note: pRec.note || "" };
+        autoRev = { type: "comp", key: code, prevLevel: Number(pRec.level) || 0, prevDate: pRec.revisedAt || "", nextLevel };
+      } else if (taskMeta.pyqKey) {
+        const pk = taskMeta.pyqKey;
+        const pRec = state.pyqStatus[pk] || { level: 0, practicedAt: "" };
+        const nextLevel = Math.min(3, (Number(pRec.level) || 0) + 1);
+        state.pyqStatus[pk] = { level: nextLevel, practicedAt: day };
+        autoRev = { type: "pyq", key: pk, prevLevel: Number(pRec.level) || 0, prevDate: pRec.practicedAt || "", nextLevel };
+      } else {
+        const baseId = taskMeta.ladderId || id;
+        const pRec = state.revLadder[baseId] ? JSON.parse(JSON.stringify(state.revLadder[baseId])) : null;
+        const nextLevel = Math.min(4, (Number(pRec?.level) || 0) + 1);
+        state.revLadder[baseId] = {
+          level: nextLevel,
+          revisedAt: day,
+          title: String(taskMeta.title || pRec?.title || "").replace(/^Revise:\s*/i, "").trim(),
+          subject: taskMeta.subject || pRec?.subject || "PY",
+          kind: String(taskMeta.baseKind || taskMeta.kind || pRec?.kind || "TASK").trim(),
+          isCustom: !!(taskMeta.isCustom || pRec?.isCustom),
+          filterText: taskMeta.filterText || pRec?.filterText || "",
+        };
+        autoRev = { type: "ladder", key: baseId, prevLevel: Number(pRec?.level) || 0, prevRec: pRec, nextLevel };
+      }
+
+      if (state.todoSnooze && state.todoSnooze[id]) delete state.todoSnooze[id];
       state.todoDone[day][id] = {
         done: true,
         doneAt: new Date().toISOString(),
@@ -413,9 +465,14 @@
         pyqKey: taskMeta.pyqKey || "",
         pyqSubj: taskMeta.pyqSubj || "",
         pyqQuery: taskMeta.pyqQuery || "",
+        filterText: taskMeta.filterText || "",
+        ladderId: taskMeta.ladderId || "",
+        autoRev,
       };
+      result = { done: true, autoRev };
     }
     save();
+    return result;
   }
 
   function addCustomTodo(entry) {
@@ -437,12 +494,26 @@
 
   function toggleCustomTodo(id) {
     const item = state.customTodos.find((t) => t.id === id);
-    if (!item) return;
+    if (!item) return { done: false, autoRev: null };
+    if (!state.revLadder || typeof state.revLadder !== "object") state.revLadder = {};
     item.done = !item.done;
     item.doneAt = item.done ? new Date().toISOString() : "";
-    // Also mirror completion in todoDone for streak tracking on the reference day
+    // Also mirror completion in todoDone + revision ladder (L0->L1, 3d->7d->14d->30d)
     const day = getRefDate();
+    let autoRev = null;
     if (item.done) {
+      const pRec = state.revLadder[item.id] ? JSON.parse(JSON.stringify(state.revLadder[item.id])) : null;
+      const nextLevel = Math.min(4, (Number(pRec?.level) || 0) + 1);
+      state.revLadder[item.id] = {
+        level: nextLevel,
+        revisedAt: day,
+        title: item.title,
+        subject: item.subject || "PY",
+        kind: `CUSTOM · ${item.priority}`,
+        isCustom: true,
+        filterText: "",
+      };
+      autoRev = { type: "ladder", key: item.id, prevLevel: Number(pRec?.level) || 0, prevRec: pRec, nextLevel };
       if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") state.todoDone[day] = {};
       state.todoDone[day][item.id] = {
         done: true,
@@ -451,16 +522,24 @@
         kind: `CUSTOM · ${item.priority}`,
         subject: item.subject,
         isCustom: true,
+        autoRev,
       };
     } else if (state.todoDone[day]?.[item.id]) {
+      autoRev = state.todoDone[day][item.id].autoRev || null;
+      if (autoRev && autoRev.type === "ladder") {
+        if (!autoRev.prevRec) delete state.revLadder[item.id];
+        else state.revLadder[item.id] = autoRev.prevRec;
+      }
       delete state.todoDone[day][item.id];
       if (!Object.keys(state.todoDone[day]).length) delete state.todoDone[day];
     }
     save();
+    return { done: item.done, autoRev };
   }
 
   function deleteCustomTodo(id) {
     state.customTodos = state.customTodos.filter((t) => t.id !== id);
+    if (state.revLadder && state.revLadder[id]) delete state.revLadder[id];
     Object.keys(state.todoDone || {}).forEach((d) => {
       if (state.todoDone[d]?.[id]?.isCustom) {
         delete state.todoDone[d][id];

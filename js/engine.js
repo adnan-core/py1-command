@@ -610,13 +610,20 @@
     return { lvl: 1, label: "LVL 1 · Foundation Needed", cls: "badge-danger", verdict: "Early stage or high-risk gap. Pick the top 3 high-priority items below and knock them out daily." };
   }
 
-  /** Level-based spaced-repetition interval in days (SM-2 style: L1=1d, L2=3d, L3=7d, L4=21d/14d). */
+  /** Level-based spaced-repetition interval in days (3d → 7d → 14d → 30d; tightened on PASS RISK). */
   function recallIntervalDays(level, isUrgentSubj) {
     if (level <= 0) return 0;
-    if (level === 1) return 1;
-    if (level === 2) return 3;
-    if (level === 3) return isUrgentSubj ? 5 : 7;
-    return isUrgentSubj ? 14 : 21;
+    if (level === 1) return 3;
+    if (level === 2) return isUrgentSubj ? 5 : 7;
+    if (level === 3) return isUrgentSubj ? 10 : 14;
+    return isUrgentSubj ? 21 : 30;
+  }
+
+  function pyqRecallIntervalDays(level, isUrgentSubj) {
+    if (level <= 0) return 0;
+    if (level === 1) return 3;
+    if (level === 2) return isUrgentSubj ? 5 : 7;
+    return isUrgentSubj ? 10 : 14;
   }
 
   function priorityGrade(score) {
@@ -1489,7 +1496,7 @@
       });
     });
 
-    // 4. Smart spaced-repetition revisions (L1=1d, L2=3d, L3=7d/5d, L4=21d/14d)
+    // 4. Smart spaced-repetition revisions (3d → 7d → 14d → 30d across CBME, PYQs & weak/custom items)
     const dueRevisions = Object.entries(state.mastery)
       .filter(([_, v]) => v.level >= 1 && v.revisedAt)
       .map(([code, v]) => {
@@ -1506,18 +1513,89 @@
     dueRevisions.slice(0, 3).forEach((r) => {
       const comp = comps.find((c) => c.code === r.code);
       if (!comp) return;
+      const nextLv = Math.min(4, r.level + 1);
       queue.push({
         id: `rev_${r.code}`,
-        priority: 74 + Math.min(20, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
+        priority: 82 + Math.min(20, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
         category: "REVISION",
-        kind: `REV DUE · L${r.level} (${r.age}D/${r.interval}D)`,
-        kindCls: r.ratio >= 2 ? "badge-warn" : "badge-cold",
+        kind: `REV DUE · L${r.level}→L${nextLv} (${r.age}D/${r.interval}D)`,
+        kindCls: r.ratio >= 2 ? "badge-warn" : "badge-accent",
         subject: comp.subject,
         title: `Revise ${r.code} · ${comp.topicTitle}`,
-        reason: `Smart recall (${MASTERY_LABELS[r.level]} interval: ${r.interval}d). Last revised ${r.age}d ago — overdue by ${r.overdue}d.`,
+        reason: `Due after ${r.interval}d (${MASTERY_LABELS[r.level]}). Mark done to advance automatically to L${nextLv}.`,
         actionTab: "competencies",
         actionLabel: "Revise",
         targetCode: r.code,
+      });
+    });
+
+    // 4b. Due PYQ revisions (Read -> 3d -> Written -> 7d -> Ready -> 14d)
+    const duePyqRevisions = Object.entries(state.pyqStatus || {})
+      .filter(([_, v]) => v && v.level >= 1 && v.practicedAt)
+      .map(([key, v]) => {
+        const parts = key.split("::");
+        const subj = parts[0] || "PY";
+        const chap = parts[1] || "";
+        const topName = parts.slice(2).join("::") || key;
+        const urgentSubj = !!(subjectStats[subj]?.passRisk);
+        const interval = pyqRecallIntervalDays(v.level, urgentSubj);
+        const age = daysBetween(v.practicedAt, refDate);
+        return { key, subj, chap, topName, age, level: v.level, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
+      })
+      .filter((r) => r.age >= r.interval)
+      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
+      .slice(0, 6);
+
+    duePyqRevisions.slice(0, 2).forEach((r) => {
+      const nextLv = Math.min(3, r.level + 1);
+      queue.push({
+        id: `rev_pyq_${r.key}`,
+        priority: 81 + Math.min(18, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
+        category: "REVISION",
+        kind: `REV PYQ · L${r.level}→L${nextLv} (${r.age}D/${r.interval}D)`,
+        kindCls: r.ratio >= 2 ? "badge-warn" : "badge-hot",
+        subject: r.subj,
+        title: `Revise PYQ: ${r.topName} (${r.chap})`,
+        reason: `Due after ${r.interval}d (${PYQ_LABELS[r.level]}). Mark done to advance automatically to ${PYQ_LABELS[nextLv]}.`,
+        actionTab: "exam",
+        actionLabel: "PYQ",
+        pyqKey: r.key,
+        pyqSubj: r.subj,
+        pyqQuery: r.topName,
+      });
+    });
+
+    // 4c. Due weak-area & custom-task revisions (revLadder: L1=3d -> L2=7d -> L3=14d -> L4=30d)
+    const dueLadderRevisions = Object.entries(state.revLadder || {})
+      .filter(([_, v]) => v && v.level >= 1 && v.level < 4 && v.revisedAt)
+      .map(([lid, v]) => {
+        const subj = v.subject || "PY";
+        const urgentSubj = !!(subjectStats[subj]?.passRisk);
+        const interval = recallIntervalDays(v.level, urgentSubj);
+        const age = daysBetween(v.revisedAt, refDate);
+        return { lid, ...v, age, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
+      })
+      .filter((r) => r.age >= r.interval)
+      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
+      .slice(0, 6);
+
+    dueLadderRevisions.slice(0, 2).forEach((r) => {
+      const nextLv = Math.min(4, r.level + 1);
+      queue.push({
+        id: `rev_item_${r.lid}`,
+        ladderId: r.lid,
+        isRevItem: true,
+        priority: 80 + Math.min(18, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
+        category: r.filterText ? "WEAKNESS" : "REVISION",
+        kind: `REV DUE · L${r.level}→L${nextLv} (${r.age}D/${r.interval}D)`,
+        kindCls: r.ratio >= 2 ? "badge-warn" : "badge-accent",
+        subject: r.subject || "PY",
+        title: `Revise: ${r.title}`,
+        reason: `Due after ${r.interval}d (${MASTERY_LABELS[r.level]}). Mark done to advance automatically to L${nextLv}.`,
+        actionTab: r.filterText ? "marks" : "dashboard",
+        actionLabel: r.filterText ? "Marks" : "Task",
+        filterText: r.filterText || "",
+        baseKind: r.kind || "TASK",
       });
     });
 
@@ -1618,6 +1696,9 @@
         pyqKey: rec.pyqKey || "",
         pyqSubj: rec.pyqSubj || "",
         pyqQuery: rec.pyqQuery || "",
+        filterText: rec.filterText || "",
+        ladderId: rec.ladderId || "",
+        autoRev: rec.autoRev || null,
         done: true,
         doneAt: rec.doneAt || "",
         priority: 0,
@@ -1753,6 +1834,8 @@
       upcomingSessions: upcomingSessions.slice(0, 12),
       recentTaught: recentTaught.slice(0, 10),
       dueRevisions,
+      duePyqRevisions,
+      dueLadderRevisions,
       advice,
       examAnalyses,
       nextExam,
@@ -1777,6 +1860,7 @@
     addDaysISO,
     priorityGrade,
     recallIntervalDays,
+    pyqRecallIntervalDays,
     extractBatchText,
     parseCodesFromText,
     makePyqKey,
