@@ -1365,17 +1365,24 @@
       });
 
     // 3a. Weak tags from actual logged marks (< 70%)
+    // Break the infinite loop: once checked off into revLadder, let 3d->7d->14d->30d control when it returns!
+    // Cap at P128 (Grade S) so actual exams in 0-3d (SSS/SS) always stay above past FA tags.
     weakTags.slice(0, 4).forEach((wt) => {
+      const wtId = `wt_${wt.subject}_${wt.tag}`;
+      if (state.revLadder && state.revLadder[wtId] && state.revLadder[wtId].level >= 1) {
+        return; // already studied & tracked in 3d->7d->14d->30d revision ladder (or graduated at L4)
+      }
       const riskBoost = subjectStats[wt.subject]?.passRisk ? 14 : 0;
+      const rawPrio = 95 + (70 - wt.avg) + riskBoost + (isVacation ? 6 : 0);
       queue.push({
-        id: `wt_${wt.subject}_${wt.tag}`,
-        priority: 95 + (70 - wt.avg) + riskBoost + (isVacation ? 6 : 0),
+        id: wtId,
+        priority: Math.min(128, rawPrio),
         category: "WEAKNESS",
         kind: subjectStats[wt.subject]?.passRisk ? "WEAK · PASS RISK" : "WEAK MARKS",
         kindCls: "badge-danger",
         subject: wt.subject,
         title: `Fix weak area: ${wt.tag}`,
-        reason: `Averaged ${wt.avg}% across ${wt.count} logged assessment${wt.count > 1 ? "s" : ""}. Review Core CBME + practice related LAQ/SAQs.`,
+        reason: `Averaged ${wt.avg}% across ${wt.count} logged assessment${wt.count > 1 ? "s" : ""}. Check off after studying — it will return automatically on the 3d→7d→14d→30d schedule (no new FA needed).`,
         actionTab: "marks",
         actionLabel: "Marks",
         filterText: wt.tag,
@@ -1581,11 +1588,12 @@
 
     dueLadderRevisions.slice(0, 2).forEach((r) => {
       const nextLv = Math.min(4, r.level + 1);
+      const isWeakRisk = !!(r.filterText && subjectStats[r.subject]?.passRisk);
       queue.push({
         id: `rev_item_${r.lid}`,
         ladderId: r.lid,
         isRevItem: true,
-        priority: 80 + Math.min(18, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
+        priority: Math.min(125, 80 + Math.min(18, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0) + (isWeakRisk ? 22 : 0)),
         category: r.filterText ? "WEAKNESS" : "REVISION",
         kind: `REV DUE · L${r.level}→L${nextLv} (${r.age}D/${r.interval}D)`,
         kindCls: r.ratio >= 2 ? "badge-warn" : "badge-accent",
