@@ -1717,6 +1717,91 @@
     const totalToday = dailyTodos.length + completedToday.length;
     const doneToday = completedToday.length;
 
+    // Full per-subject priority queues (AN / PY / BC) — includes ALL taught backlog & HOT PYQs
+    // so the user can focus on one subject and see every pending task in priority order.
+    const subjectQueues = { AN: [], PY: [], BC: [] };
+    SUBJECTS.forEach((subj) => {
+      const seenSubjIds = new Set();
+      const seenSubjTargets = new Set();
+      const pushUnique = (item) => {
+        if (!item || seenSubjIds.has(item.id)) return;
+        const tk = item.targetCode ? `comp:${item.targetCode}` : item.pyqKey ? `pyq:${item.pyqKey}` : "";
+        if (tk && seenSubjTargets.has(tk)) return;
+        const rec = dayDoneMap[item.id];
+        if (rec && rec.done) return;
+        const snzUntil = getSnoozeUntil(snoozeMap[item.id]);
+        if (!item.isCustom && snzUntil && snzUntil > refDate) return;
+        seenSubjIds.add(item.id);
+        if (tk) seenSubjTargets.add(tk);
+        const pScore = Math.round(item.priority);
+        subjectQueues[subj].push({ ...item, priority: pScore, ...priorityGrade(pScore), done: false });
+      };
+
+      // 1) Everything already ranked in activeTodos for this subject
+      activeTodos.filter((t) => t.subject === subj).forEach(pushUnique);
+
+      // 2) ALL remaining taught backlog for this subject (Core first, most recent first)
+      backlog.filter((c) => c.subject === subj).forEach((c) => {
+        const si = schedIdx.map[c.code];
+        const lv = (state.mastery[c.code]?.level) || 0;
+        const isLowSubj = subjectStats[c.subject].marks.pct !== null && subjectStats[c.subject].marks.pct < 55;
+        pushUnique({
+          id: `bl_${c.code}`,
+          priority: 76 + vacBoost + (c.core ? 8 : 0) + (isLowSubj ? 10 : 0) + (lv === 0 ? 4 : 0),
+          category: "BACKLOG",
+          kind: isVacation ? "VACATION BACKLOG" : "TAUGHT BACKLOG",
+          kindCls: "badge-warn",
+          subject: c.subject,
+          title: `${c.code} · ${c.topicTitle}`,
+          reason: `${c.description.slice(0, 115)}${c.description.length > 115 ? "…" : ""} (Last taught ${si.lastDate})`,
+          actionTab: "competencies",
+          actionLabel: "Study",
+          targetCode: c.code,
+        });
+      });
+
+      // 3) ALL remaining unmastered HOT PYQs (scoped to class-covered chapters if enabled)
+      hotCandidates.filter((h) => h.subj === subj).forEach((h) => {
+        pushUnique({
+          id: `hot_${h.key}`,
+          priority: 68 + Math.min(25, h.score * 0.5) + (isVacation ? 4 : 0),
+          category: "PYQ",
+          kind: `HOT PYQ · ${h.topic.count}×`,
+          kindCls: "badge-hot",
+          subject: h.subj,
+          title: `${h.topic.topic} (${h.chapter})`,
+          reason: `Asked ${h.topic.count} times in KMC/MAHE exams (${h.topic.type}). ${h.topic.questions[0]?.text?.slice(0, 95) || "Practice structured answer."}…`,
+          actionTab: "exam",
+          actionLabel: "PYQ",
+          pyqKey: h.key,
+          pyqSubj: h.subj,
+          pyqQuery: h.topic.topic,
+        });
+      });
+
+      // 4) ALL remaining due CBME / PYQ / ladder revisions for this subject
+      dueRevisions.filter((r) => r.code.startsWith(subj)).forEach((r) => {
+        const comp = comps.find((c) => c.code === r.code);
+        if (!comp) return;
+        const nextLv = Math.min(4, r.level + 1);
+        pushUnique({
+          id: `rev_${r.code}`,
+          priority: 82 + Math.min(20, Math.round(r.ratio * 6)) + (isVacation ? 4 : 0),
+          category: "REVISION",
+          kind: `REV DUE · L${r.level}→L${nextLv} (${r.age}D/${r.interval}D)`,
+          kindCls: r.ratio >= 2 ? "badge-warn" : "badge-accent",
+          subject: comp.subject,
+          title: `Revise ${r.code} · ${comp.topicTitle}`,
+          reason: `Due after ${r.interval}d (${MASTERY_LABELS[r.level]}). Mark done to advance automatically to L${nextLv}.`,
+          actionTab: "competencies",
+          actionLabel: "Revise",
+          targetCode: r.code,
+        });
+      });
+
+      subjectQueues[subj].sort((a, b) => b.priority - a.priority);
+    });
+
     // Streak: consecutive days up to refDate with >= 1 task completed
     let streakDays = 0;
     const doneDates = state.todoDone || {};
@@ -1835,6 +1920,7 @@
       weakTags,
       queue: dedupQueue.slice(0, 12),
       dailyTodos,
+      subjectQueues,
       completedToday,
       snoozedTodos,
       todoSummary,
