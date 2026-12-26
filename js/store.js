@@ -276,6 +276,56 @@
     save();
   }
 
+  /** Batch-update CBME mastery in a single save() call. Never downgrades higher levels in "raise" mode. */
+  function bulkSetMastery(codes, targetLevel, opts) {
+    const list = Array.from(new Set((Array.isArray(codes) ? codes : []).filter(Boolean)));
+    const mode = (opts && opts.mode) || "raise";
+    const day = (opts && opts.date) || todayISO();
+    const tgt = Math.max(0, Math.min(4, Number(targetLevel) || 0));
+    const prev = {};
+    const changedCodes = [];
+
+    list.forEach((code) => {
+      const existing = state.mastery[code];
+      const curLv = existing ? (Number(existing.level) || 0) : 0;
+      const nextLv = mode === "bump" ? Math.min(4, curLv + 1) : Math.max(curLv, tgt);
+      if (nextLv === curLv) return;
+      prev[code] = existing ? { ...existing } : null;
+      state.mastery[code] = {
+        level: nextLv,
+        revisedAt: day,
+        note: existing ? (existing.note || "") : "",
+      };
+      changedCodes.push(code);
+    });
+
+    if (changedCodes.length > 0) save();
+    return { changed: changedCodes.length, codes: changedCodes, prev };
+  }
+
+  /** Restore a mastery snapshot returned by bulkSetMastery() in a single save() call. */
+  function restoreMasterySnapshot(prevMap) {
+    if (!prevMap || typeof prevMap !== "object") return 0;
+    const keys = Object.keys(prevMap);
+    if (!keys.length) return 0;
+    keys.forEach((code) => {
+      const snap = prevMap[code];
+      const curNote = state.mastery[code]?.note || "";
+      if (!snap) {
+        if (curNote) state.mastery[code] = { level: 0, revisedAt: "", note: curNote };
+        else delete state.mastery[code];
+      } else {
+        state.mastery[code] = {
+          level: Math.max(0, Math.min(4, Number(snap.level) || 0)),
+          revisedAt: snap.revisedAt || "",
+          note: snap.note !== undefined ? snap.note : curNote,
+        };
+      }
+    });
+    save();
+    return keys.length;
+  }
+
   function setPyqStatus(key, level) {
     const lv = Math.max(0, Math.min(3, Number(level)));
     if (lv === 0) {
@@ -611,6 +661,8 @@
     setTheme,
     updateProfile,
     setMastery,
+    bulkSetMastery,
+    restoreMasterySnapshot,
     setPyqStatus,
     toggleClassCheck,
     upsertMark,

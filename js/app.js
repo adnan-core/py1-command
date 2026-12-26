@@ -43,6 +43,7 @@
     showDoneToday: true,
     showSnoozed: false,
     showCoach: false,
+    lastBulkUndo: null, // { prev, label, count, subj, beforePct, afterPct }
   };
 
   function restoreSearchFocus(id, start, end) {
@@ -65,14 +66,70 @@
       .replace(/'/g, "&#39;");
   }
 
-  function toast(msg) {
+  function toast(msg, ms) {
     const host = document.getElementById("toastHost");
     if (!host) return;
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
     host.appendChild(el);
-    setTimeout(() => el.remove(), 2200);
+    setTimeout(() => el.remove(), ms || 2200);
+  }
+
+  function formatTopicRange(subj, topicNums) {
+    if (!topicNums || !topicNums.length) return "";
+    const sorted = Array.from(new Set(topicNums)).sort((a, b) => a - b);
+    if (sorted.length === 1) return `${subj}${sorted[0]}`;
+    const isContig = sorted.every((n, i) => i === 0 || n === sorted[i - 1] + 1);
+    if (isContig) return `${subj}${sorted[0]}–${subj}${sorted[sorted.length - 1]}`;
+    return sorted.length <= 4 ? sorted.map((n) => `${subj}${n}`).join(", ") : `${subj}${sorted[0]}..${subj}${sorted[sorted.length - 1]}`;
+  }
+
+  function applyBulkMasteryWithFeedback(codes, targetLevel, mode, scopeLabel, subj, ev, opts) {
+    const st = Store.get();
+    const unique = Array.from(new Set((codes || []).filter(Boolean)));
+    if (!unique.length) return null;
+
+    const wouldChange = unique.filter((code) => {
+      const cur = Number(st.mastery[code]?.level) || 0;
+      const next = mode === "bump" ? Math.min(4, cur + 1) : Math.max(cur, Number(targetLevel) || 0);
+      return next > cur;
+    }).length;
+
+    const actLabel = mode === "bump" ? "+1 level" : `L${targetLevel} (${Engine.MASTERY_LABELS[targetLevel]})`;
+    if (wouldChange === 0) {
+      toast(mode === "bump"
+        ? `All ${unique.length} competencies in ${scopeLabel} are already L4 (Mastered)`
+        : `All ${unique.length} competencies in ${scopeLabel} are already at L${targetLevel}+`);
+      return null;
+    }
+
+    if (!(opts && opts.skipConfirm) && wouldChange > 25) {
+      const ok = window.confirm(`Raise ${wouldChange} competencies in "${scopeLabel}" to ${actLabel}?\n\nHigher mastery levels are kept untouched, and you can undo right after.`);
+      if (!ok) return null;
+    }
+
+    const beforeStats = ev.subjectStats[subj];
+    const res = Store.bulkSetMastery(unique, targetLevel, { mode, date: ev.refDate || Store.getRefDate() });
+    if (!res.changed) return null;
+
+    const afterEv = Engine.evaluate(ui.data, Store.get());
+    const afterStats = afterEv.subjectStats[subj];
+    ui.lastBulkUndo = {
+      prev: res.prev,
+      label: scopeLabel,
+      count: res.changed,
+      subj,
+      beforeReadiness: beforeStats?.readiness ?? 0,
+      afterReadiness: afterStats?.readiness ?? 0,
+      beforeComp: beforeStats?.compPct ?? 0,
+      afterComp: afterStats?.compPct ?? 0,
+    };
+
+    const rDelta = `${beforeStats ? beforeStats.readiness.toFixed(1) : "—"}% → ${afterStats ? afterStats.readiness.toFixed(1) : "—"}%`;
+    const cDelta = `${beforeStats ? beforeStats.compPct.toFixed(0) : "—"}% → ${afterStats ? afterStats.compPct.toFixed(0) : "—"}%`;
+    toast(`Updated ${res.changed} comps · ${subj} Readiness ${rDelta} (CBME ${cDelta})`, 4200);
+    return { res, afterEv, beforeStats, afterStats };
   }
 
   function fmtDateShort(iso) {
@@ -580,6 +637,9 @@
     }
 
     // Case 3: Weak-marks tag task
+    let weakChapMatch = null;
+    let weakBulkComps = [];
+    let weakBulkLabel = "";
     if (task.category === "WEAKNESS" && task.filterText) {
       const tagLower = task.filterText.toLowerCase();
       const hitMarks = (st.marks || []).filter((m) => m.subject === task.subject && (m.topicTags || []).some((tg) => tg.toLowerCase() === tagLower));
@@ -604,13 +664,57 @@
           </div>
         `);
       }
+
+      weakChapMatch = Engine.findCompetenciesForChapter(task.subject, task.filterText, comps);
       const relComps = findCompetenciesForText(task.subject, task.filterText, 7);
-      if (relComps.length) {
+      weakBulkComps = weakChapMatch ? weakChapMatch.comps : relComps;
+      weakBulkLabel = weakChapMatch ? weakChapMatch.chapter : task.filterText;
+
+      if (weakBulkComps.length) {
+        const studiedCnt = weakBulkComps.filter((c) => (st.mastery[c.code]?.level || 0) >= 2).length;
+        const mastCnt = weakBulkComps.filter((c) => (st.mastery[c.code]?.level || 0) === 4).length;
+        const rangeTag = weakChapMatch ? formatTopicRange(task.subject, weakChapMatch.topicNums) : "";
+        const subjStat = ev.subjectStats[task.subject];
+        const showUndo = ui.lastBulkUndo && ui.lastBulkUndo.subj === task.subject && ui.lastBulkUndo.label === weakBulkLabel;
+        parts.push(`
+          <div class="card card-tight" style="border-left:3px solid var(--accent);background:var(--surface-2);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+              <div>
+                <div class="label" style="margin-bottom:2px;">Update Readiness &amp; Syllabus Completion</div>
+                <div style="font-size:12.5px;font-weight:700;">
+                  ${weakChapMatch ? `Chapter match: ${esc(weakChapMatch.chapter)}` : `Matched competencies for "${esc(task.filterText)}"`}
+                  ${rangeTag ? `<span class="badge badge-accent" style="margin-left:4px;">${esc(rangeTag)}</span>` : ""}
+                  <span class="badge" style="margin-left:4px;">${weakBulkComps.length} comps</span>
+                </div>
+              </div>
+              <button class="btn btn-xs" id="tdmOpenCbmeBtn">Open in CBME</button>
+            </div>
+            <div class="muted" style="font-size:11.5px;line-height:1.4;margin-bottom:8px;">
+              Progress: <span class="mono fw-700">${studiedCnt}/${weakBulkComps.length}</span> studied+ (L2+) · <span class="mono">${mastCnt}</span> mastered · ${esc(task.subject)} Readiness: <span class="mono fw-700">${subjStat ? subjStat.readiness.toFixed(1) : "—"}%</span>.<br>
+              Raises lower competencies only (never downgrades higher mastery).
+            </div>
+            ${showUndo ? `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;margin-bottom:8px;background:var(--ok-soft);border:1px solid var(--border);border-radius:var(--r-sm);font-size:11.5px;">
+                <span>Updated <strong>${ui.lastBulkUndo.count}</strong> comps · Readiness <span class="mono fw-700">${ui.lastBulkUndo.beforeReadiness.toFixed(1)}% → ${ui.lastBulkUndo.afterReadiness.toFixed(1)}%</span> (CBME <span class="mono">${ui.lastBulkUndo.beforeComp.toFixed(0)}% → ${ui.lastBulkUndo.afterComp.toFixed(0)}%</span>)</span>
+                <button class="btn btn-xs" id="tdmBulkUndoBtn">Undo</button>
+              </div>
+            ` : ""}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-xs" data-tdm-bulk-lvl="1">Mark All L1 (Skim)</button>
+              <button class="btn btn-xs btn-primary" data-tdm-bulk-lvl="2">Mark All L2 (Studied)</button>
+              <button class="btn btn-xs" data-tdm-bulk-mode="bump">Bump All +1</button>
+            </div>
+          </div>
+        `);
+      }
+
+      const previewComps = relComps.length ? relComps : (weakChapMatch ? weakChapMatch.comps.slice(0, 7) : []);
+      if (previewComps.length) {
         parts.push(`
           <div>
-            <div class="label">Related CBME Competencies to Cover (${relComps.length})</div>
+            <div class="label">${weakChapMatch && weakChapMatch.comps.length > previewComps.length ? `Top Related Competencies (showing ${previewComps.length} of ${weakChapMatch.comps.length})` : `Related CBME Competencies to Cover (${previewComps.length})`}</div>
             <div class="list-stack" style="gap:7px;">
-              ${relComps.map((c) => renderCompCard(c, false)).join("")}
+              ${previewComps.map((c) => renderCompCard(c, false)).join("")}
             </div>
           </div>
         `);
@@ -675,6 +779,37 @@
     };
     const om = document.getElementById("tdmOpenMarksBtn");
     if (om) om.onclick = () => { closeModal(); setTab("marks"); };
+    const ocbme = document.getElementById("tdmOpenCbmeBtn");
+    if (ocbme) ocbme.onclick = () => {
+      ui.compSubj = task.subject;
+      ui.compTopic = (weakChapMatch && weakChapMatch.isSingleTopic && weakChapMatch.topicNums.length === 1) ? String(weakChapMatch.topicNums[0]) : "ALL";
+      ui.compQuery = (weakChapMatch && !weakChapMatch.isSingleTopic) ? "" : (task.filterText || "");
+      ui.compLimit = 80;
+      closeModal();
+      setTab("cbme");
+    };
+    document.querySelectorAll("[data-tdm-bulk-lvl], [data-tdm-bulk-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute("data-tdm-bulk-mode") || "raise";
+        const lvl = Number(btn.getAttribute("data-tdm-bulk-lvl") || 2);
+        const codes = weakBulkComps.map((c) => c.code);
+        const out = applyBulkMasteryWithFeedback(codes, lvl, mode, weakBulkLabel, task.subject, ev);
+        if (out) {
+          render();
+          openTodoDetailModal(task, out.afterEv);
+        }
+      };
+    });
+    const tdmUndo = document.getElementById("tdmBulkUndoBtn");
+    if (tdmUndo) tdmUndo.onclick = () => {
+      if (!ui.lastBulkUndo) return;
+      Store.restoreMasterySnapshot(ui.lastBulkUndo.prev);
+      ui.lastBulkUndo = null;
+      const freshEv = Engine.evaluate(ui.data, Store.get());
+      toast("Undid bulk update — previous mastery restored");
+      render();
+      openTodoDetailModal(task, freshEv);
+    };
     document.querySelectorAll("[data-tdm-open-comp]").forEach((btn) => {
       btn.onclick = () => {
         const cd = btn.getAttribute("data-tdm-open-comp");
@@ -2340,7 +2475,21 @@
         </select>
       </div>
 
-      <div class="muted mono" style="font-size:11px;margin-bottom:8px;">Showing ${shown.length} of ${filtered.length} matching competencies · 0=Unseen 1=Skim 2=Studied 3=Confident 4=Mastered</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div class="muted mono" style="font-size:11px;">Showing ${shown.length} of ${filtered.length} matching competencies · 0=Unseen 1=Skim 2=Studied 3=Confident 4=Mastered</div>
+        ${(filtered.length > 0 || ui.lastBulkUndo) ? `
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            ${filtered.length > 0 ? `
+              <span class="muted" style="font-size:11px;">Bulk mark ${filtered.length} filtered (raises only):</span>
+              <button class="btn btn-xs" data-comp-bulk-lvl="1" title="Raise L0 competencies to L1 Skim">L1 Skim</button>
+              <button class="btn btn-xs btn-primary" data-comp-bulk-lvl="2" title="Raise L0–L1 competencies to L2 Studied">L2 Studied</button>
+              <button class="btn btn-xs" data-comp-bulk-lvl="3" title="Raise L0–L2 competencies to L3 Confident">L3 Confident</button>
+              <button class="btn btn-xs" data-comp-bulk-mode="bump" title="Bump each filtered competency by +1 (max L4)">L+1</button>
+            ` : ""}
+            ${ui.lastBulkUndo ? `<button class="btn btn-xs" id="compBulkUndoBtn" title="Undo last bulk mastery update">Undo (${ui.lastBulkUndo.count})</button>` : ""}
+          </div>
+        ` : ""}
+      </div>
 
       <div class="table-wrap">
         <table class="bbs">
@@ -3074,7 +3223,10 @@
             : ar.type === "comp"
               ? `${ar.key} → L${ar.nextLevel}`
               : `Done → L${ar.nextLevel}`;
-          toast(`${lbl} · next review in ${iv}d`);
+          const hint = ar.type === "ladder" && task.category === "WEAKNESS"
+            ? " · click task to bulk-update CBME mastery"
+            : "";
+          toast(`${lbl} · next review in ${iv}d${hint}`, hint ? 3600 : 2200);
         } else {
           toast(cb.checked ? "Marked done for today!" : "Undone — previous level restored");
         }
@@ -3215,6 +3367,51 @@
         render();
       };
     });
+    const getFilteredCbmeCodes = () => {
+      const qLower = ui.compQuery.trim().toLowerCase();
+      return ui.data.competencies.competencies.filter((c) => {
+        if (c.subject !== ui.compSubj) return false;
+        if (ui.compTopic !== "ALL" && String(c.topicNum) !== ui.compTopic) return false;
+        if (ui.compCore === "CORE" && !c.core) return false;
+        if (ui.compCore === "NON" && c.core) return false;
+        if (ui.compMode === "PRAC" && !Engine.isPracticalCompetency(c)) return false;
+        if (ui.compMode === "HISTO" && !Engine.isHistologyCompetency(c)) return false;
+        const lv = st.mastery[c.code]?.level || 0;
+        if (ui.compStatus === "UNSEEN" && lv !== 0) return false;
+        if (ui.compStatus === "LEARNING" && (lv < 1 || lv > 2)) return false;
+        if (ui.compStatus === "STRONG" && lv < 3) return false;
+        const si = ev.schedIdx.map[c.code];
+        const sStat = si ? si.status : "unscheduled";
+        if (ui.compSched === "TAUGHT" && sStat !== "taught" && sStat !== "today") return false;
+        if (ui.compSched === "UPCOMING" && sStat !== "upcoming") return false;
+        if (ui.compSched === "BACKLOG" && !((sStat === "taught" || sStat === "today") && lv <= 1)) return false;
+        if (qLower && !`${c.code} ${c.topicTitle} ${c.description}`.toLowerCase().includes(qLower)) return false;
+        return true;
+      }).map((c) => c.code);
+    };
+    document.querySelectorAll("[data-comp-bulk-lvl], [data-comp-bulk-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute("data-comp-bulk-mode") || "raise";
+        const lvl = Number(btn.getAttribute("data-comp-bulk-lvl") || 2);
+        const codes = getFilteredCbmeCodes();
+        const topicObj = ui.compTopic !== "ALL"
+          ? (ui.data.competencies.topics[ui.compSubj] || []).find((t) => String(t.num) === ui.compTopic)
+          : null;
+        const scopeLabel = topicObj
+          ? `${ui.compSubj}${topicObj.num} ${topicObj.title}`
+          : (ui.compQuery.trim() ? `"${ui.compQuery.trim()}"` : `${ui.compSubj} filtered`);
+        const out = applyBulkMasteryWithFeedback(codes, lvl, mode, scopeLabel, ui.compSubj, ev);
+        if (out) render();
+      };
+    });
+    const cbUndo = document.getElementById("compBulkUndoBtn");
+    if (cbUndo) cbUndo.onclick = () => {
+      if (!ui.lastBulkUndo) return;
+      Store.restoreMasterySnapshot(ui.lastBulkUndo.prev);
+      ui.lastBulkUndo = null;
+      toast("Undid bulk update — previous mastery restored");
+      render();
+    };
 
     // Exam & PYQs controls
     document.querySelectorAll("[data-exsub]").forEach((b) => {

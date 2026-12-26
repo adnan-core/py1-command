@@ -512,6 +512,63 @@
     return null;
   }
 
+  /** Match a free-text chapter/topic label (e.g. "Upper Limb") to all CBME competencies in that chapter or topic. */
+  function findCompetenciesForChapter(subj, text, allComps) {
+    const norm = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+    const q = norm(text);
+    if (!q || !Array.isArray(allComps)) return null;
+    const sComps = allComps.filter((c) => !subj || c.subject === subj);
+    if (!sComps.length) return null;
+
+    const map = CBME_TO_PYQ_CHAPTERS[subj];
+    if (map) {
+      const entries = Object.entries(map).map(([chName, majors]) => {
+        const segs = chName.split("/").map(norm).filter(Boolean);
+        return { chName, majors, full: norm(chName), segs };
+      });
+      // 1) Exact match on chapter name or slash-separated alias
+      let hit = entries.find((e) => e.full === q || e.segs.includes(q));
+      // 2) Query contains full chapter name / alias (e.g. "Upper Limb viva")
+      if (!hit) {
+        const containsHits = entries.filter((e) => e.segs.some((seg) => seg.length >= 4 && (` ${q} `).includes(` ${seg} `)));
+        if (containsHits.length === 1) hit = containsHits[0];
+      }
+      // 3) Unique chapter contains query (e.g. "enzymology", "hematology", "carbohydrates")
+      if (!hit && q.length >= 5) {
+        const subHits = entries.filter((e) => e.full.includes(q) || e.segs.some((seg) => seg.includes(q)));
+        if (subHits.length === 1) hit = subHits[0];
+      }
+      if (hit) {
+        const matched = sComps.filter((c) => chapterForCompetency(c) === hit.chName).sort((a, b) => compareCompCode(a.code, b.code));
+        if (matched.length) {
+          const topicNums = Array.from(new Set(matched.map((c) => Number(c.topicNum)))).sort((a, b) => a - b);
+          return { chapter: hit.chName, topicNums, comps: matched, isSingleTopic: false };
+        }
+      }
+    }
+
+    // 4) Fallback: unique CBME topicTitle match (e.g. "Pectoral region", "Cubital fossa")
+    if (q.length >= 4) {
+      const topicMap = new Map();
+      sComps.forEach((c) => {
+        const tn = Number(c.topicNum);
+        if (!topicMap.has(tn)) topicMap.set(tn, { num: tn, title: c.topicTitle, norm: norm(c.topicTitle) });
+      });
+      const topics = Array.from(topicMap.values());
+      const exactT = topics.filter((t) => t.norm === q);
+      const tHit = exactT.length === 1
+        ? exactT[0]
+        : (q.length >= 5 ? (() => { const m = topics.filter((t) => t.norm.includes(q)); return m.length === 1 ? m[0] : null; })() : null);
+      if (tHit) {
+        const matched = sComps.filter((c) => Number(c.topicNum) === tHit.num).sort((a, b) => compareCompCode(a.code, b.code));
+        if (matched.length) {
+          return { chapter: tHit.title, topicNums: [tHit.num], comps: matched, isSingleTopic: true };
+        }
+      }
+    }
+    return null;
+  }
+
   /** Determine which PYQ chapters have actually been taught in class (>=5 taught codes for large AN regions, >=1 for PY/BC & small chapters). */
   function getTaughtPyqChapterSet(subj, schedIdx) {
     const map = CBME_TO_PYQ_CHAPTERS[subj];
@@ -1977,6 +2034,8 @@
     findRelatedPyqs,
     getTaughtPyqChapterSet,
     chapterForCompetency,
+    findCompetenciesForChapter,
+    CBME_TO_PYQ_CHAPTERS,
     analyzeExam,
     evaluate,
   };
