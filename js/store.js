@@ -621,6 +621,194 @@
     save();
   }
 
+  /** Batch-mark To-Do tasks as Studied & Done in a single save() call, with full rollback snapshot.
+   *  - CBME targetCode: raised to at least targetCompLevel (default 2 = Studied), never downgraded.
+   *  - PYQ pyqKey: raised to at least targetPyqLevel (default 1 = Read), never downgraded.
+   *  - Ladder/weak-tag item: raised to at least targetCompLevel in revLadder.
+   *  - Custom task: marked done.
+   */
+  function bulkMarkTodosStudied(dateISO, tasks, opts) {
+    const day = dateISO || getRefDate();
+    const list = Array.isArray(tasks) ? tasks.filter((t) => t && t.id) : [];
+    if (!list.length) return { count: 0, compsChanged: 0, pyqsChanged: 0, snap: null };
+
+    const targetCompLv = Math.max(1, Math.min(4, Number(opts?.compLevel) || 2));
+    const targetPyqLv = Math.max(1, Math.min(3, Number(opts?.pyqLevel) || 1));
+
+    const snap = {
+      date: day,
+      mastery: {},
+      pyqStatus: {},
+      revLadder: {},
+      todoDone: {},
+      todoSnooze: {},
+      customTodos: {},
+    };
+    const seenMastery = new Set();
+    const seenPyq = new Set();
+    const seenLadder = new Set();
+    const seenCustom = new Set();
+
+    if (!state.todoDone[day] || typeof state.todoDone[day] !== "object") state.todoDone[day] = {};
+    if (!state.revLadder || typeof state.revLadder !== "object") state.revLadder = {};
+
+    let count = 0;
+    let compsChanged = 0;
+    let pyqsChanged = 0;
+    const nowIso = new Date().toISOString();
+
+    list.forEach((task) => {
+      const id = task.id;
+      if (task.isCustom && !task.isRevItem) {
+        const ct = (state.customTodos || []).find((x) => x.id === id);
+        if (!ct) return;
+        if (!seenCustom.has(id)) {
+          seenCustom.add(id);
+          snap.customTodos[id] = { done: !!ct.done, doneAt: ct.doneAt || "" };
+        }
+        if (!ct.done) {
+          ct.done = true;
+          ct.doneAt = nowIso;
+        }
+        if (!(id in snap.todoDone)) {
+          snap.todoDone[id] = state.todoDone[day][id] ? JSON.parse(JSON.stringify(state.todoDone[day][id])) : null;
+        }
+        state.todoDone[day][id] = {
+          done: true,
+          doneAt: nowIso,
+          isCustom: true,
+          title: String(ct.title || task.title || "").trim(),
+          kind: `CUSTOM · ${ct.priority}`,
+          subject: ct.subject || task.subject || "PY",
+        };
+        count++;
+        return;
+      }
+
+      let autoRev = null;
+      if (task.targetCode) {
+        const code = task.targetCode;
+        if (!seenMastery.has(code)) {
+          seenMastery.add(code);
+          snap.mastery[code] = state.mastery[code] ? { ...state.mastery[code] } : null;
+        }
+        const cur = state.mastery[code] || { level: 0, revisedAt: "", note: "" };
+        const curLv = Number(cur.level) || 0;
+        const nextLv = Math.max(curLv, targetCompLv);
+        if (nextLv > curLv) compsChanged++;
+        state.mastery[code] = {
+          level: nextLv,
+          revisedAt: nextLv > curLv ? day : (cur.revisedAt || day),
+          note: cur.note || "",
+        };
+        autoRev = { type: "comp", key: code, prevLevel: curLv, prevDate: cur.revisedAt || "", nextLevel: nextLv };
+      } else if (task.pyqKey) {
+        const pk = task.pyqKey;
+        if (!seenPyq.has(pk)) {
+          seenPyq.add(pk);
+          snap.pyqStatus[pk] = state.pyqStatus[pk] ? { ...state.pyqStatus[pk] } : null;
+        }
+        const cur = state.pyqStatus[pk] || { level: 0, practicedAt: "" };
+        const curLv = Number(cur.level) || 0;
+        const nextLv = Math.max(curLv, targetPyqLv);
+        if (nextLv > curLv) pyqsChanged++;
+        state.pyqStatus[pk] = {
+          level: nextLv,
+          practicedAt: nextLv > curLv ? day : (cur.practicedAt || day),
+        };
+        autoRev = { type: "pyq", key: pk, prevLevel: curLv, prevDate: cur.practicedAt || "", nextLevel: nextLv };
+      } else {
+        const baseId = task.ladderId || id;
+        if (!seenLadder.has(baseId)) {
+          seenLadder.add(baseId);
+          snap.revLadder[baseId] = state.revLadder[baseId] ? JSON.parse(JSON.stringify(state.revLadder[baseId])) : null;
+        }
+        const cur = state.revLadder[baseId];
+        const curLv = Number(cur?.level) || 0;
+        const nextLv = Math.max(curLv, targetCompLv);
+        state.revLadder[baseId] = {
+          level: nextLv,
+          revisedAt: day,
+          title: String(task.title || cur?.title || "").replace(/^Revise:\s*/i, "").trim(),
+          subject: task.subject || cur?.subject || "PY",
+          kind: String(task.baseKind || task.kind || cur?.kind || "TASK").trim(),
+          isCustom: !!(task.isCustom || cur?.isCustom),
+          filterText: task.filterText || cur?.filterText || "",
+        };
+        autoRev = { type: "ladder", key: baseId, prevLevel: curLv, prevRec: cur || null, nextLevel: nextLv };
+      }
+
+      if (state.todoSnooze && state.todoSnooze[id]) {
+        if (!(id in snap.todoSnooze)) snap.todoSnooze[id] = JSON.parse(JSON.stringify(state.todoSnooze[id]));
+        delete state.todoSnooze[id];
+      }
+      if (!(id in snap.todoDone)) {
+        snap.todoDone[id] = state.todoDone[day][id] ? JSON.parse(JSON.stringify(state.todoDone[day][id])) : null;
+      }
+      state.todoDone[day][id] = {
+        done: true,
+        doneAt: nowIso,
+        title: String(task.title || "").trim(),
+        kind: String(task.kind || "").trim(),
+        subject: task.subject || "PY",
+        targetCode: task.targetCode || "",
+        pyqKey: task.pyqKey || "",
+        pyqSubj: task.pyqSubj || "",
+        pyqQuery: task.pyqQuery || "",
+        filterText: task.filterText || "",
+        ladderId: task.ladderId || "",
+        autoRev,
+      };
+      count++;
+    });
+
+    if (count > 0) save();
+    return { count, compsChanged, pyqsChanged, snap };
+  }
+
+  /** Restore a snapshot returned by bulkMarkTodosStudied() in a single save() call. */
+  function restoreBulkTodoSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return false;
+    const day = snap.date;
+    Object.entries(snap.mastery || {}).forEach(([code, rec]) => {
+      const curNote = state.mastery[code]?.note || "";
+      if (!rec) {
+        if (curNote) state.mastery[code] = { level: 0, revisedAt: "", note: curNote };
+        else delete state.mastery[code];
+      } else {
+        state.mastery[code] = { ...rec, note: rec.note !== undefined ? rec.note : curNote };
+      }
+    });
+    Object.entries(snap.pyqStatus || {}).forEach(([pk, rec]) => {
+      if (!rec) delete state.pyqStatus[pk];
+      else state.pyqStatus[pk] = { ...rec };
+    });
+    Object.entries(snap.revLadder || {}).forEach(([lid, rec]) => {
+      if (!rec) delete state.revLadder[lid];
+      else state.revLadder[lid] = rec;
+    });
+    Object.entries(snap.customTodos || {}).forEach(([id, rec]) => {
+      const ct = (state.customTodos || []).find((x) => x.id === id);
+      if (ct && rec) {
+        ct.done = !!rec.done;
+        ct.doneAt = rec.doneAt || "";
+      }
+    });
+    Object.entries(snap.todoSnooze || {}).forEach(([id, rec]) => {
+      if (!state.todoSnooze) state.todoSnooze = {};
+      if (rec) state.todoSnooze[id] = rec;
+    });
+    if (day && state.todoDone && state.todoDone[day]) {
+      Object.entries(snap.todoDone || {}).forEach(([id, rec]) => {
+        if (!rec) delete state.todoDone[day][id];
+        else state.todoDone[day][id] = rec;
+      });
+      if (!Object.keys(state.todoDone[day]).length) delete state.todoDone[day];
+    }
+    save();
+    return true;
+  }
+
   function wakeTodo(taskId, isCustom) {
     if (!taskId) return;
     if (isCustom) {
@@ -673,6 +861,8 @@
     deleteExam,
     ensureCalendarExams,
     toggleTodoDone,
+    bulkMarkTodosStudied,
+    restoreBulkTodoSnapshot,
     addCustomTodo,
     toggleCustomTodo,
     deleteCustomTodo,

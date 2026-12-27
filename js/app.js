@@ -41,10 +41,12 @@
     todoQuery: "",
     todoLimit: 30,
     todoExtra: [],
+    todoMatched: [],
     showDoneToday: true,
     showSnoozed: false,
     showCoach: false,
     lastBulkUndo: null, // { prev, label, count, subj, beforePct, afterPct }
+    lastTodoBulkUndo: null, // { snap, label, count, subj }
   };
 
   function restoreSearchFocus(id, start, end) {
@@ -1875,7 +1877,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v19</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v20</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -2064,8 +2066,13 @@
               syllabusMatches = Engine.searchSyllabusTodos(ui.data, st, ui.todoSubj, qLow, seenCodes, ev.schedIdx, ev.examAnalyses);
             }
             ui.todoExtra = syllabusMatches;
+            const allMatched = [...queueMatches, ...syllabusMatches];
+            ui.todoMatched = (!isMix && qLow) ? allMatched : [];
+            const matchedCompCodes = Array.from(new Set(allMatched.map((t) => t.targetCode).filter(Boolean)));
+            const matchedPyqCount = allMatched.filter((t) => t.pyqKey).length;
             const visibleQueue = isMix ? queueMatches : queueMatches.slice(0, ui.todoLimit);
             const hasMore = !isMix && queueMatches.length > visibleQueue.length;
+            const showTodoBulkBar = !isMix && ((qLow && allMatched.length > 0) || ui.lastTodoBulkUndo || (ui.lastBulkUndo && ui.lastBulkUndo.fromTodo));
             const renderTodoRow = (q) => {
               const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
               const gr = q.grade ? q : { ...q, ...Engine.priorityGrade(q.priority) };
@@ -2094,6 +2101,18 @@
               `;
             };
             return `
+              ${showTodoBulkBar ? `
+                <div class="todo-bulk-bar">
+                  <span class="mono muted" style="font-size:10.5px;">${qLow && allMatched.length ? `${allMatched.length} match${allMatched.length > 1 ? "es" : ""}${matchedCompCodes.length ? ` · ${matchedCompCodes.length} CBME` : ""}${matchedPyqCount ? ` · ${matchedPyqCount} PYQ` : ""}` : "Last bulk action:"}</span>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    ${qLow && allMatched.length ? `
+                      <button class="btn btn-xs btn-primary" id="todoBulkStudiedBtn" title="Mark all matching tasks Done today, raise matching CBME to L2 Studied & PYQs to Read (never downgrades)">Bulk Studied (${allMatched.length})</button>
+                      ${matchedCompCodes.length ? `<button class="btn btn-xs" id="todoBulkL3Btn" title="Raise all ${matchedCompCodes.length} matching CBME competencies to L3 Confident (never downgrades)">L3 Confident</button>` : ""}
+                    ` : ""}
+                    ${ui.lastTodoBulkUndo ? `<button class="btn btn-xs" id="todoBulkUndoBtn" title="Undo last bulk Studied update">Undo (${ui.lastTodoBulkUndo.count})</button>` : (ui.lastBulkUndo && ui.lastBulkUndo.fromTodo ? `<button class="btn btn-xs" id="todoBulkL3UndoBtn" title="Undo last bulk L3 update">Undo (${ui.lastBulkUndo.count})</button>` : "")}
+                  </div>
+                </div>
+              ` : ""}
               <div class="list-stack">
                 ${visibleQueue.length ? visibleQueue.map(renderTodoRow).join("") : ""}
                 ${syllabusMatches.length ? `
@@ -3225,6 +3244,56 @@
     if (tdMore) tdMore.onclick = () => { ui.todoLimit += 40; render(); };
     const logAnyBtn = document.getElementById("dashLogAnyBtn");
     if (logAnyBtn) logAnyBtn.onclick = () => openQuickLogStudiedModal(ui.todoSubj === "MIX" ? "AN" : ui.todoSubj, ev);
+
+    const todoBulkStudiedBtn = document.getElementById("todoBulkStudiedBtn");
+    if (todoBulkStudiedBtn) todoBulkStudiedBtn.onclick = () => {
+      const matched = ui.todoMatched || [];
+      if (!matched.length) return;
+      const subj = ui.todoSubj === "MIX" ? "AN" : ui.todoSubj;
+      const label = `"${ui.todoQuery.trim()}"`;
+      if (matched.length > 25) {
+        const ok = window.confirm(`Mark ${matched.length} matching tasks in ${label} as Studied & Done?\n\nCBME competencies are raised to at least L2 (Studied), PYQs to at least Read, and you can Undo right after.`);
+        if (!ok) return;
+      }
+      const beforeStats = ev.subjectStats[subj];
+      const res = Store.bulkMarkTodosStudied(ev.refDate, matched, { compLevel: 2, pyqLevel: 1 });
+      if (!res.count) return;
+      const afterEv = Engine.evaluate(ui.data, Store.get());
+      const afterStats = afterEv.subjectStats[subj];
+      ui.lastTodoBulkUndo = { snap: res.snap, label, count: res.count, subj };
+      const rDelta = beforeStats && afterStats ? ` · ${subj} Readiness ${beforeStats.readiness.toFixed(1)}% → ${afterStats.readiness.toFixed(1)}%` : "";
+      toast(`Marked ${res.count} studied${res.compsChanged ? ` (${res.compsChanged} CBME → L2+)` : ""}${res.pyqsChanged ? ` (${res.pyqsChanged} PYQ → Read+)` : ""}${rDelta}`, 4400);
+      render();
+    };
+    const todoBulkL3Btn = document.getElementById("todoBulkL3Btn");
+    if (todoBulkL3Btn) todoBulkL3Btn.onclick = () => {
+      const matched = ui.todoMatched || [];
+      const codes = Array.from(new Set(matched.map((t) => t.targetCode).filter(Boolean)));
+      if (!codes.length) return;
+      const subj = ui.todoSubj === "MIX" ? "AN" : ui.todoSubj;
+      const out = applyBulkMasteryWithFeedback(codes, 3, "raise", `"${ui.todoQuery.trim()}"`, subj, ev);
+      if (out) {
+        ui.lastTodoBulkUndo = null;
+        if (ui.lastBulkUndo) ui.lastBulkUndo.fromTodo = true;
+        render();
+      }
+    };
+    const todoBulkL3UndoBtn = document.getElementById("todoBulkL3UndoBtn");
+    if (todoBulkL3UndoBtn) todoBulkL3UndoBtn.onclick = () => {
+      if (!ui.lastBulkUndo?.prev) return;
+      Store.restoreMasterySnapshot(ui.lastBulkUndo.prev);
+      ui.lastBulkUndo = null;
+      toast("Undid bulk L3 update — previous mastery restored");
+      render();
+    };
+    const todoBulkUndoBtn = document.getElementById("todoBulkUndoBtn");
+    if (todoBulkUndoBtn) todoBulkUndoBtn.onclick = () => {
+      if (!ui.lastTodoBulkUndo?.snap) return;
+      Store.restoreBulkTodoSnapshot(ui.lastTodoBulkUndo.snap);
+      ui.lastTodoBulkUndo = null;
+      toast("Undid bulk Studied — previous tasks & levels restored");
+      render();
+    };
 
     document.querySelectorAll("[data-todo-toggle]").forEach((cb) => {
       cb.onchange = () => {

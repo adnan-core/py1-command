@@ -970,6 +970,18 @@ table.bbs tbody tr:hover { background: var(--surface-2); }
   padding-top: 8px;
   border-top: 1px dashed var(--border-strong);
 }
+.todo-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
 .todo-done-head {
   display: flex;
   align-items: center;
