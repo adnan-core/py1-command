@@ -40,6 +40,7 @@
     todoSubj: "MIX", // MIX | AN | PY | BC
     todoQuery: "",
     todoLimit: 30,
+    todoExtra: [],
     showDoneToday: true,
     showSnoozed: false,
     showCoach: false,
@@ -513,6 +514,7 @@
         ${task.priority ? `<span class="prio-tag ${esc(task.gradeCls || "")}" title="${esc(task.gradeLabel || "")} (score ${task.priority})">${esc(task.grade || Engine.priorityGrade(task.priority).grade)}</span>` : ""}
         ${subjBadge(task.subject)}
         <span class="badge ${task.done ? "badge-ok" : (task.kindCls || "")}">${esc(task.done ? "DONE" : (task.kind || "TASK"))}</span>
+        ${task.nextExamInfo ? `<span class="todo-exam-hint ${task.nextExamInfo.daysLeft <= 3 ? "is-urgent" : task.nextExamInfo.daysLeft <= 14 ? "is-soon" : ""}" title="${esc(task.nextExamInfo.name)} (${esc(task.nextExamInfo.date)})">↗ ${esc(task.nextExamInfo.shortName)} · ${task.nextExamInfo.daysLeft === 0 ? "TODAY" : `${task.nextExamInfo.daysLeft}d`}</span>` : ""}
       </div>
       <div>
         <div class="label">To-Do Item</div>
@@ -1873,7 +1875,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v17</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v19</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -2029,8 +2031,8 @@
           </div>
           ${ui.todoSubj !== "MIX" ? `
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-              <input class="input" id="todoSubjSearch" placeholder="Filter ${esc(ui.todoSubj)} topics or codes..." value="${esc(ui.todoQuery)}" style="flex:1;min-width:160px;padding:6px 9px;font-size:12px;">
-              <span class="mono muted" style="font-size:10.5px;">All ${esc(ui.todoSubj)} in priority order</span>
+              <input class="input" id="todoSubjSearch" placeholder="Filter ${esc(ui.todoSubj)} topics, weeks, or codes..." value="${esc(ui.todoQuery)}" style="flex:1;min-width:160px;padding:6px 9px;font-size:12px;">
+              <span class="mono muted" style="font-size:10.5px;">All ${esc(ui.todoSubj)} + syllabus search</span>
             </div>
           ` : ""}
           <div class="grade-legend">
@@ -2050,40 +2052,59 @@
           ${(() => {
             const isMix = ui.todoSubj === "MIX";
             const rawList = isMix ? ev.dailyTodos : (ev.subjectQueues[ui.todoSubj] || []);
-            const qLow = ui.todoQuery.trim().toLowerCase();
-            const filteredList = (!isMix && qLow)
-              ? rawList.filter((t) => `${t.title} ${t.reason} ${t.kind} ${t.targetCode || ""}`.toLowerCase().includes(qLow))
+            const qLow = ui.todoQuery.trim();
+            const compMap = {};
+            (ui.data?.competencies?.competencies || []).forEach((c) => { compMap[c.code] = c; });
+            const queueMatches = (!isMix && qLow)
+              ? rawList.filter((t) => Engine.matchTodoQuery(t, qLow, compMap))
               : rawList;
-            const visibleList = isMix ? filteredList : filteredList.slice(0, ui.todoLimit);
-            const hasMore = !isMix && filteredList.length > visibleList.length;
+            let syllabusMatches = [];
+            if (!isMix && qLow.length >= 2) {
+              const seenCodes = new Set(queueMatches.map((t) => t.targetCode).filter(Boolean));
+              syllabusMatches = Engine.searchSyllabusTodos(ui.data, st, ui.todoSubj, qLow, seenCodes, ev.schedIdx, ev.examAnalyses);
+            }
+            ui.todoExtra = syllabusMatches;
+            const visibleQueue = isMix ? queueMatches : queueMatches.slice(0, ui.todoLimit);
+            const hasMore = !isMix && queueMatches.length > visibleQueue.length;
+            const renderTodoRow = (q) => {
+              const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
+              const gr = q.grade ? q : { ...q, ...Engine.priorityGrade(q.priority) };
+              const exInfo = q.category !== "EXAM" ? q.nextExamInfo : null;
+              const exHint = exInfo
+                ? `<span class="todo-exam-hint ${exInfo.daysLeft <= 3 ? "is-urgent" : exInfo.daysLeft <= 14 ? "is-soon" : ""}" title="Next test: ${esc(exInfo.name)} (${esc(exInfo.date)})${exInfo.isAutoScoped ? " · taught Block scope" : " · matched topic"}">↗ ${esc(exInfo.shortName)} · ${exInfo.daysLeft === 0 ? "TODAY" : `${exInfo.daysLeft}d`}</span>`
+                : "";
+              return `
+                <div class="todo-row todo-clickable ${rowAccent}" data-todo-open="${esc(q.id)}" title="Click to see competency details to cover">
+                  <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" ${q.done ? "checked" : ""} aria-label="Mark done">
+                  <div class="todo-main">
+                    <div class="todo-title">${esc(q.title)}</div>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(q.reason)}</div>
+                    <div class="row-meta">
+                      <span class="prio-tag ${esc(gr.gradeCls)}" title="${esc(gr.gradeLabel)} (score ${q.priority})">${esc(gr.grade)}</span>
+                      ${subjBadge(q.subject)}
+                      <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
+                      ${exHint}
+                    </div>
+                  </div>
+                  <div class="todo-actions">
+                    <button class="btn btn-xs" data-todo-snooze="${esc(q.id)}" title="Snooze for a few days">Snooze</button>
+                    ${!q.isCustom ? `<button class="btn btn-xs" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>` : `<button class="btn btn-xs btn-danger" data-todo-del="${esc(q.id)}" title="Delete custom task">Del</button>`}
+                  </div>
+                </div>
+              `;
+            };
             return `
               <div class="list-stack">
-                ${visibleList.length ? visibleList.map((q) => {
-                  const rowAccent = q.category === "EXAM" ? "is-exam" : q.category === "WEAKNESS" ? "is-weak" : q.category === "AHEAD" ? "is-ahead" : "";
-                  const gr = q.grade ? q : { ...q, ...Engine.priorityGrade(q.priority) };
-                  return `
-                    <div class="todo-row todo-clickable ${rowAccent}" data-todo-open="${esc(q.id)}" title="Click to see competency details to cover">
-                      <input class="todo-check" type="checkbox" data-todo-toggle="${esc(q.id)}" ${q.done ? "checked" : ""} aria-label="Mark done">
-                      <div class="todo-main">
-                        <div class="todo-title">${esc(q.title)}</div>
-                        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(q.reason)}</div>
-                        <div class="row-meta">
-                          <span class="prio-tag ${esc(gr.gradeCls)}" title="${esc(gr.gradeLabel)} (score ${q.priority})">${esc(gr.grade)}</span>
-                          ${subjBadge(q.subject)}
-                          <span class="badge ${q.kindCls}">${esc(q.kind)}</span>
-                        </div>
-                      </div>
-                      <div class="todo-actions">
-                        <button class="btn btn-xs" data-todo-snooze="${esc(q.id)}" title="Snooze for a few days">Snooze</button>
-                        ${!q.isCustom ? `<button class="btn btn-xs" data-q-action="${esc(q.id)}">${esc(q.actionLabel)}</button>` : `<button class="btn btn-xs btn-danger" data-todo-del="${esc(q.id)}" title="Delete custom task">Del</button>`}
-                      </div>
-                    </div>
-                  `;
-                }).join("") : `
-                  <div class="callout callout-ok">${!isMix && qLow ? `No ${esc(ui.todoSubj)} task matches "${esc(ui.todoQuery)}". Click <strong>+ Log Studied</strong> above to log it directly!` : isMix ? "All prioritized tasks for today are checked off! Add a custom task or raise your Daily Limit in <strong>Data</strong> if you want extra stretch targets." : `All ${esc(ui.todoSubj)} tasks in scope are done or snoozed! Click <strong>+ Log Studied</strong> to log extra study.`}</div>
-                `}
+                ${visibleQueue.length ? visibleQueue.map(renderTodoRow).join("") : ""}
+                ${syllabusMatches.length ? `
+                  ${visibleQueue.length ? `<div class="todo-syl-divider"><span class="label" style="margin:0;">Also in ${esc(ui.todoSubj)} CBME 2024 Syllabus (${syllabusMatches.length})</span></div>` : `<div class="mono muted" style="font-size:10.5px;margin-bottom:2px;">No pending queue item matched directly — showing ${syllabusMatches.length} CBME 2024 syllabus match${syllabusMatches.length > 1 ? "es" : ""}:</div>`}
+                  ${syllabusMatches.map(renderTodoRow).join("")}
+                ` : ""}
+                ${(!visibleQueue.length && !syllabusMatches.length) ? `
+                  <div class="callout callout-ok">${!isMix && qLow ? `No ${esc(ui.todoSubj)} task or competency matches "${esc(ui.todoQuery)}". Click <strong>+ Log Studied</strong> above to log it directly!` : isMix ? "All prioritized tasks for today are checked off! Add a custom task or raise your Daily Limit in <strong>Data</strong> if you want extra stretch targets." : `All ${esc(ui.todoSubj)} tasks in scope are done or snoozed! Click <strong>+ Log Studied</strong> to log extra study.`}</div>
+                ` : ""}
               </div>
-              ${hasMore ? `<button class="btn btn-sm" id="todoLoadMoreBtn" style="width:100%;margin-top:8px;">Show More (${filteredList.length - visibleList.length} remaining in ${esc(ui.todoSubj)})</button>` : ""}
+              ${hasMore ? `<button class="btn btn-sm" id="todoLoadMoreBtn" style="width:100%;margin-top:8px;">Show More (${queueMatches.length - visibleQueue.length} remaining in ${esc(ui.todoSubj)})</button>` : ""}
             `;
           })()}
 
@@ -3181,6 +3202,7 @@
       (ev.subjectQueues?.AN || []).find((x) => x.id === id) ||
       (ev.subjectQueues?.PY || []).find((x) => x.id === id) ||
       (ev.subjectQueues?.BC || []).find((x) => x.id === id) ||
+      (ui.todoExtra || []).find((x) => x.id === id) ||
       ev.queue.find((x) => x.id === id);
 
     document.querySelectorAll("[data-todo-subj]").forEach((btn) => {

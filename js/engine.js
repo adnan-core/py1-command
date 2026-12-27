@@ -1086,11 +1086,18 @@
     else if (readiness < 60 && daysLeft <= 14) risk = { label: "TIGHT", cls: "badge-warn" };
     else if (compsPerDay > 8) risk = { label: "HEAVY LOAD", cls: "badge-warn" };
 
+    const isAutoScoped = matchReasons.length === 0;
+    const matchedCodeSet = new Set(matchedComps.map((c) => c.code));
+    const matchedPyqKeySet = new Set(mustReadPyqs.map((p) => p.key));
+
     return {
       exam,
       daysLeft,
       scopeNote,
       matchSummary,
+      isAutoScoped,
+      matchedCodeSet,
+      matchedPyqKeySet,
       unmatchedCodes,
       totalComps: matchedComps.length,
       mastered,
@@ -1112,6 +1119,238 @@
       remainingComps,
       remainingHotCount: remainingHot.length,
     };
+  }
+
+  /** Compact human-friendly test label for subtle To-Do chips (e.g. "1st Sessional · 25d"). */
+  function shortExamLabel(name) {
+    let s = String(name || "").trim();
+    if (!s) return "Test";
+    // Trim redundant subject suffix on official calendar exams since the subject badge sits beside it
+    if (/^University Exam\b/i.test(s)) return "Univ Exam";
+    const mSess = s.match(/^(\d+(?:st|nd|rd|th)\s+Sessional)\s*[—–\-:]\s*(.+)$/i);
+    if (mSess) {
+      if (/practical/i.test(mSess[2])) return `${mSess[1]} Prac`;
+      return mSess[1];
+    }
+    s = s.replace(/\s*[—–\-]\s*(Anatomy|Physiology|Biochemistry)\s*(Theory)?\s*(\(.*\))?$/i, "").trim();
+    if (s.length > 22) s = s.slice(0, 21).trimEnd() + "…";
+    return s;
+  }
+
+  /** Find the soonest upcoming exam/test that covers this task (explicit exam matches win over auto-scoped). */
+  function findNextExamForTask(task, examAnalyses, compMap) {
+    if (!task || !Array.isArray(examAnalyses) || !examAnalyses.length) return null;
+    const upcoming = examAnalyses.filter((ea) => ea && ea.daysLeft >= 0);
+    if (!upcoming.length) return null;
+
+    const toInfo = (ea) => ({
+      id: ea.exam.id,
+      name: ea.exam.name,
+      shortName: shortExamLabel(ea.exam.name),
+      date: ea.exam.date,
+      daysLeft: ea.daysLeft,
+      type: ea.exam.type || "Test",
+      isAutoScoped: !!ea.isAutoScoped,
+    });
+
+    // Direct match when task was emitted by an exam
+    if (task.examId) {
+      const exact = upcoming.find((ea) => ea.exam.id === task.examId);
+      if (exact) return toInfo(exact);
+    }
+
+    const subj = task.subject || (task.targetCode ? task.targetCode.slice(0, 2) : "");
+    const targetComp = task.targetCode && compMap ? compMap[task.targetCode] : null;
+    const isTaskPrac = !!(targetComp && isPracticalCompetency(targetComp)) || /practical|ospe|osce|viva|doap|histolog/i.test(`${task.kind || ""} ${task.title || ""}`);
+
+    const matchesExam = (ea, allowFallbackText) => {
+      const exSubj = ea.exam.subject || "AN";
+      const isPracCombo = isPracticalType(ea.exam.type) && /\b(AN\s*\/\s*PY\s*\/\s*BC|practicals?)\b/i.test(ea.exam.name || "");
+      // Avoid labeling pure theory items as coming in a Practical-only exam
+      if (ea.isAutoScoped && isPracticalType(ea.exam.type) && !isTaskPrac) return false;
+      if (exSubj !== subj && !(isPracCombo && isTaskPrac)) return false;
+
+      if (task.targetCode && ea.matchedCodeSet && ea.matchedCodeSet.has(task.targetCode)) return true;
+      if (task.pyqKey && ea.matchedPyqKeySet && ea.matchedPyqKeySet.has(task.pyqKey)) return true;
+
+      // For PYQs in an auto-scoped exam (e.g. Block 1 Sessional), also check if the PYQ's chapter maps to a matched competency topic
+      if (task.pyqKey && ea.isAutoScoped && ea.matchedCodeSet && compMap) {
+        const pyqChap = String(task.pyqKey).split("::")[1] || "";
+        const topicNums = CBME_TO_PYQ_CHAPTERS[subj]?.[pyqChap] || [];
+        if (topicNums.length) {
+          for (const cd of ea.matchedCodeSet) {
+            const cc = compMap[cd];
+            if (cc && topicNums.includes(cc.topicNum)) return true;
+          }
+        }
+      }
+
+      if (allowFallbackText && !task.targetCode && !task.pyqKey) {
+        const txt = `${task.title || ""} ${task.filterText || ""}`.trim();
+        const kws = extractTopicKeywords(txt);
+        if (kws.length > 0) {
+          const exHay = `${ea.exam.name || ""} ${ea.exam.codesText || ""} ${ea.exam.notes || ""}`.toLowerCase();
+          if (kws.some((k) => exHay.includes(k))) return true;
+          if (ea.matchedCodeSet && compMap) {
+            for (const cd of ea.matchedCodeSet) {
+              const cc = compMap[cd];
+              if (cc && kws.some((k) => `${cc.topicTitle} ${cc.description}`.toLowerCase().includes(k))) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    // Pass 1: soonest explicitly-scoped exam matching this task
+    for (const ea of upcoming) {
+      if (!ea.isAutoScoped && matchesExam(ea, true)) return toInfo(ea);
+    }
+    // Pass 2: soonest auto-scoped exam (e.g. official Block 1 Sessional) covering this task
+    for (const ea of upcoming) {
+      if (ea.isAutoScoped && matchesExam(ea, true)) return toInfo(ea);
+    }
+    return null;
+  }
+
+  /** Normalize text for forgiving search (ordinals, punctuation, extra spaces). */
+  function normalizeSearchText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[–—\-\/,;:()[\]{}]+/g, " ")
+      .replace(/\b1st\b/g, "first")
+      .replace(/\b2nd\b/g, "second")
+      .replace(/\b3rd\b/g, "third")
+      .replace(/\b4th\b/g, "fourth")
+      .replace(/\b5th\b/g, "fifth")
+      .replace(/\b6th\b/g, "sixth")
+      .replace(/\b7th\b/g, "seventh")
+      .replace(/\b8th\b/g, "eighth")
+      .replace(/\bfertilisation\b/g, "fertilization")
+      .replace(/\bhaem/g, "hem")
+      .replace(/\bfoet/g, "fet")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  // CBME 2024 vs standard textbook Embryology week aliases so "1st/2nd/3rd week of development" all work!
+  const TODO_SEARCH_ALIASES = [
+    {
+      pattern: /\bfirst week\b/,
+      exclusive: true,
+      terms: ["cleavage", "blastocyst", "morula", "implantation", "fertilization", "gametogenesis", "spermatogenesis", "oogenesis", "trophoblast", "an77.3", "an77.4", "an78.1", "an78.2", "an78.3"],
+    },
+    {
+      pattern: /\bsecond week\b/,
+      exclusive: true,
+      terms: ["second week", "bilaminar", "prochordal", "extra embryonic", "decidual", "trophoblast", "implantation", "abortion", "an78"],
+    },
+    {
+      pattern: /\b(third|fourth|fifth|sixth|seventh|eighth) week\b/,
+      exclusive: true,
+      terms: ["third to eighth", "primitive streak", "gastrulation", "notochord", "neurulation", "neural tube", "somite", "somites", "intra embryonic", "trilaminar", "teratogen", "an79"],
+    },
+    {
+      pattern: /\bweek of development\b/,
+      terms: ["second week", "third to eighth", "an78", "an79"],
+    },
+  ];
+
+  const TODO_SEARCH_STOP = new Set(["of", "the", "in", "on", "to", "for", "and", "or", "a", "an", "with", "from", "by", "at"]);
+
+  /** Build a normalized haystack string for a To-Do task or competency item. */
+  function buildTodoHaystack(task, compMap) {
+    const comp = task.targetCode && compMap ? compMap[task.targetCode] : null;
+    const raw = [
+      task.title || "",
+      task.reason || "",
+      task.kind || "",
+      task.targetCode || "",
+      task.pyqQuery || "",
+      task.pyqKey || "",
+      comp ? `${comp.topicTitle} ${comp.description}` : "",
+    ].join(" ");
+    const norm = normalizeSearchText(raw);
+    const compactCode = raw.toLowerCase().replace(/\b(an|py|bc)\s+(\d)/g, "$1$2");
+    return { norm, compactCode };
+  }
+
+  /** Smart search matcher for To-Do lists (supports ordinals, CBME codes, and embryology week aliases). */
+  function matchTodoQuery(task, query, compMap) {
+    const rawQ = String(query || "").trim().toLowerCase();
+    if (!rawQ) return true;
+    const { norm, compactCode } = buildTodoHaystack(task, compMap);
+    const normQ = normalizeSearchText(rawQ);
+    const compactQ = rawQ.replace(/\b(an|py|bc)\s+(\d)/g, "$1$2");
+
+    // 1) Direct normalized or compact code substring match
+    if (norm.includes(normQ) || compactCode.includes(compactQ)) return true;
+
+    // 2) Embryology week alias expansion (e.g. "1st week of development" -> AN77.4, AN78.1-3, Blastocyst, etc.)
+    // When a specific ordinal week matches (exclusive: true), return immediately so it never pulls in the wrong week!
+    for (const alias of TODO_SEARCH_ALIASES) {
+      if (alias.pattern.test(normQ)) {
+        const hit = alias.terms.some((term) => norm.includes(term) || compactCode.includes(term));
+        if (alias.exclusive) return hit;
+        if (hit) return true;
+      }
+    }
+
+    // 3) Check if query contains a specific week/ordinal plus non-filler words (handled by alias above);
+    // otherwise require all meaningful tokens to match (prefix-friendly for plurals/stems).
+    const tokens = normQ.split(" ").filter((t) => t.length >= 2 && !TODO_SEARCH_STOP.has(t));
+    if (!tokens.length) return false;
+    return tokens.every((tok) => norm.includes(tok) || compactCode.includes(tok));
+  }
+
+  /** Search full CBME 2024 syllabus for competencies not already in the active subject queue (e.g. unscheduled AN79). */
+  function searchSyllabusTodos(data, state, subj, query, excludeTargetCodes, schedIdx, examAnalyses) {
+    const q = String(query || "").trim();
+    if (q.length < 2 || !data?.competencies?.competencies) return [];
+    const exclude = excludeTargetCodes instanceof Set ? excludeTargetCodes : new Set(excludeTargetCodes || []);
+    const comps = data.competencies.competencies;
+    const compMap = {};
+    comps.forEach((c) => { compMap[c.code] = c; });
+
+    const out = [];
+    comps.forEach((c) => {
+      if (subj && subj !== "MIX" && c.subject !== subj) return;
+      if (exclude.has(c.code)) return;
+      const si = schedIdx?.map?.[c.code];
+      const lv = (state.mastery?.[c.code]?.level) || 0;
+      const kind = si
+        ? (si.status === "upcoming" ? "UPCOMING CLASS" : lv >= 2 ? `MASTERED L${lv}` : "TAUGHT")
+        : "CBME SYLLABUS · UNSCHED";
+      const item = {
+        id: `syl_${c.code}`,
+        priority: 40 + (c.core ? 5 : 0) + (si ? 4 : 0),
+        ...priorityGrade(40 + (c.core ? 5 : 0) + (si ? 4 : 0)),
+        category: "SYLLABUS",
+        isSyllabusMatch: true,
+        kind,
+        kindCls: si?.status === "upcoming" ? "badge-accent" : lv >= 2 ? "badge-ok" : "badge-cold",
+        subject: c.subject,
+        title: `${c.code} · ${c.topicTitle}`,
+        reason: `${c.description.slice(0, 125)}${c.description.length > 125 ? "…" : ""}${si?.lastDate ? ` (Last class ${si.lastDate})` : " (Not tagged in class schedule PDF)"}`,
+        actionTab: "competencies",
+        actionLabel: "Study",
+        targetCode: c.code,
+        done: false,
+      };
+      if (matchTodoQuery(item, q, compMap)) {
+        item.nextExamInfo = findNextExamForTask(item, examAnalyses, compMap);
+        out.push(item);
+      }
+    });
+
+    out.sort((a, b) => {
+      const ca = a.targetCode || "", cb = b.targetCode || "";
+      const na = ca.match(/\d+/g) || [0, 0], nb = cb.match(/\d+/g) || [0, 0];
+      return (Number(na[0]) - Number(nb[0])) || (Number(na[1] || 0) - Number(nb[1] || 0));
+    });
+    return out;
   }
 
   /** Full diagnostic evaluation for dashboard, subjects, weak-areas & action queue. */
@@ -1384,6 +1623,7 @@
             id: `ex_pyq_${ea.exam.id}_${top.key}`,
             priority: base + 8 - idx * 3 + (top.topic.tier === "HOT" ? 6 : 0),
             category: "EXAM",
+            examId: ea.exam.id,
             kind: `EXAM ${dayTag} · ${top.topic.tier} ${top.topic.count}×`,
             kindCls: ea.daysLeft <= 3 ? "badge-danger" : "badge-hot",
             subject: ea.exam.subject,
@@ -1403,6 +1643,7 @@
             id: `ex_comp_${ea.exam.id}_${cg.code}`,
             priority: base + 4 - idx * 3 + (cg.core ? 4 : 0),
             category: "EXAM",
+            examId: ea.exam.id,
             kind: `EXAM ${dayTag} · ${cg.core ? "CORE" : "GAP"}`,
             kindCls: ea.daysLeft <= 3 ? "badge-danger" : "badge-warn",
             subject: ea.exam.subject,
@@ -1874,6 +2115,21 @@
       subjectQueues[subj].sort((a, b) => b.priority - a.priority);
     });
 
+    // Annotate all To-Do items with the soonest upcoming test covering them
+    const compMap = {};
+    comps.forEach((c) => { compMap[c.code] = c; });
+    const attachNextExam = (item) => {
+      if (item && !item.nextExamInfo) {
+        item.nextExamInfo = findNextExamForTask(item, examAnalyses, compMap);
+      }
+      return item;
+    };
+    dedupQueue.forEach(attachNextExam);
+    dailyTodos.forEach(attachNextExam);
+    completedToday.forEach(attachNextExam);
+    snoozedTodos.forEach(attachNextExam);
+    SUBJECTS.forEach((subj) => subjectQueues[subj].forEach(attachNextExam));
+
     // Streak: consecutive days up to refDate with >= 1 task completed
     let streakDays = 0;
     const doneDates = state.todoDone || {};
@@ -2035,6 +2291,10 @@
     getTaughtPyqChapterSet,
     chapterForCompetency,
     findCompetenciesForChapter,
+    shortExamLabel,
+    findNextExamForTask,
+    matchTodoQuery,
+    searchSyllabusTodos,
     CBME_TO_PYQ_CHAPTERS,
     analyzeExam,
     evaluate,

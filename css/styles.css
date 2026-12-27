@@ -940,6 +940,36 @@ table.bbs tbody tr:hover { background: var(--surface-2); }
   margin-bottom: 8px;
 }
 .grade-legend .prio-tag { padding: 1px 4px; min-width: 0; font-size: 9.5px; }
+.todo-exam-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.todo-exam-hint.is-soon {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  color: var(--warn);
+}
+.todo-exam-hint.is-urgent {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  color: var(--danger);
+}
+.todo-syl-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+}
 .todo-done-head {
   display: flex;
   align-items: center;
