@@ -370,6 +370,8 @@
       "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
       "january", "february", "march", "april", "june", "july", "august", "september",
       "october", "november", "december", "2026", "2027", "mbbs", "cbme", "phase", "year",
+      "metabolism", "metabolic", "chemistry", "structure", "structures", "function", "functions",
+      "regulation", "disorder", "disorders", "disease", "diseases", "overview", "normal", "process",
     ]);
     const words = cleaned.split(/\s+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !stop.has(w));
     const SYN = {
@@ -914,11 +916,14 @@
         if (gd < refDate || examsByDate[gd]) continue;
         const nextEx = w.exams.find((ea) => ea.exam.date > gd);
         if (nextEx) {
+          const nextName = String(nextEx.exam.name || "");
+          const multiSubjs = SUBJECTS.filter((s) => new RegExp(`(?:^|[^A-Za-z])${s}(?:[^A-Za-z]|$)`, "i").test(nextName));
+          const pivotSubjLabel = nextEx.isPracticalExam && multiSubjs.length >= 2 ? multiSubjs.join("/") : nextEx.exam.subject;
           pivotDateInfo[gd] = {
             wave: w,
             nextExam: nextEx,
-            subjects: [nextEx.exam.subject],
-            note: `Pivot → ${sprintExamLabel(nextEx.exam)} (${nextEx.exam.subject} ${nextEx.isPracticalExam ? "Spotters / Viva / OSPE" : "HOT PYQs + Quick Diagrams"})`,
+            subjects: nextEx.isPracticalExam && multiSubjs.length >= 2 ? multiSubjs : [nextEx.exam.subject],
+            note: `Pivot → ${sprintExamLabel(nextEx.exam)} (${pivotSubjLabel} ${nextEx.isPracticalExam ? "Spotters / Viva / OSPE" : "HOT PYQs + Quick Diagrams"})`,
           };
         }
       }
@@ -1050,13 +1055,31 @@
         let gaps = Array.isArray(ea.sprintGaps) ? ea.sprintGaps : (ea.coreGaps || []);
         let pyqList = Array.isArray(ea.sprintPyqs) ? ea.sprintPyqs : (ea.mustReadPyqs || []);
 
-        // For auto-scoped Practical/Viva exams, focus specifically on Practical/Histology/DOAP competencies
-        // rather than duplicating 100% of the subject's theory syllabus & theory PYQs.
+        // For auto-scoped Practical/Viva exams, focus specifically on Practical/Histology/DOAP competencies.
+        // If the exam title explicitly lists multiple subjects (e.g. "Practicals (AN/PY/BC)"), include ALL of them!
         if (isAutoPracMatch(ea)) {
-          const pracOnly = gaps.filter((g) => isPracticalCompetency(g.comp) || isHistologyCompetency(g.comp));
-          if (pracOnly.length >= 4) {
-            gaps = pracOnly;
-            pyqList = []; // practicals drill spotters/histology/DOAP, not written theory LAQs
+          const exTitle = String(ea.exam.name || "");
+          const listedSubjs = SUBJECTS.filter((s) => new RegExp(`(?:^|[^A-Za-z])${s}(?:[^A-Za-z]|$)`, "i").test(exTitle));
+          if (listedSubjs.length >= 2) {
+            const multiPrac = comps
+              .filter((c) => {
+                if (!listedSubjs.includes(c.subject)) return false;
+                const si = schedIdx?.map?.[c.code];
+                if (!si || (si.status !== "taught" && si.status !== "today")) return false;
+                const lv = state.mastery[c.code]?.level || 0;
+                return lv <= 2 && (isPracticalCompetency(c) || isHistologyCompetency(c));
+              })
+              .map((c) => ({ comp: c, level: state.mastery[c.code]?.level || 0 }));
+            if (multiPrac.length >= 4) {
+              gaps = multiPrac;
+              pyqList = [];
+            }
+          } else {
+            const pracOnly = gaps.filter((g) => isPracticalCompetency(g.comp) || isHistologyCompetency(g.comp));
+            if (pracOnly.length >= 4) {
+              gaps = pracOnly;
+              pyqList = []; // practicals drill spotters/histology/DOAP, not written theory LAQs
+            }
           }
         }
         const hasManyUnstudied = gaps.filter((x) => x.level <= 1).length >= 18;
@@ -1254,11 +1277,61 @@
       d.capacity = d.mult > 0 ? Math.max(d.dayKind === "PIVOT" ? 3.0 : d.dayKind === "MOCK" ? 1.5 : 1.0, Math.round(baseDailyCap * d.mult * 2) / 2) : 0;
     });
 
-    // 6. EDF + ROI Tier (ALL subjects' Core+HOT finish before ANY subject's Non-Core/WARM!) + Priority + Interleaving
-    const unscheduled = workItems.slice().sort((a, b) => {
-      if (a.effDeadline !== b.effDeadline) return a.effDeadline.localeCompare(b.effDeadline);
-      if (a.roiTier !== b.roiTier) return a.roiTier - b.roiTier;
-      return b.priority - a.priority;
+    // 6. EDF + ROI Tier + Proportional Multi-Subject & Comp/PYQ Round-Robin Interleaving
+    //    Ensures AN, PY, and BC (both competencies and PYQs!) appear steadily across EVERY week
+    //    instead of one subject/type hogging Week 1 and starving Biochemistry for days.
+    const bucketMap = new Map();
+    workItems.forEach((it) => {
+      const bk = `${it.effDeadline}::${it.roiTier}`;
+      if (!bucketMap.has(bk)) bucketMap.set(bk, []);
+      bucketMap.get(bk).push(it);
+    });
+    const unscheduled = [];
+    Array.from(bucketMap.keys()).sort().forEach((bk) => {
+      const bucket = bucketMap.get(bk);
+      // Group by (subject, kindGroup) where kindGroup is "comp" | "pyq" | "rev"
+      const lanes = {};
+      bucket.forEach((it) => {
+        const kg = it.kind === "pyq" ? "pyq" : it.kind === "rev" ? "rev" : "comp";
+        const lk = `${it.subject}::${kg}`;
+        if (!lanes[lk]) lanes[lk] = { subject: it.subject, kg, items: [], idx: 0, total: 0 };
+        lanes[lk].items.push(it);
+      });
+      Object.values(lanes).forEach((ln) => {
+        ln.items.sort((a, b) => b.priority - a.priority);
+        ln.total = ln.items.length;
+      });
+      const laneList = Object.values(lanes);
+      const subjTotals = {};
+      laneList.forEach((ln) => { subjTotals[ln.subject] = (subjTotals[ln.subject] || 0) + ln.total; });
+      const subjPicked = {};
+      let lastSubj = "";
+      let lastKg = "";
+
+      while (true) {
+        const avail = laneList.filter((ln) => ln.idx < ln.total);
+        if (!avail.length) break;
+        avail.sort((a, b) => {
+          // Pick lane whose subject has the lowest completion fraction so AN/PY/BC pace together proportionally
+          const ra = (subjPicked[a.subject] || 0) / Math.max(1, subjTotals[a.subject]);
+          const rb = (subjPicked[b.subject] || 0) / Math.max(1, subjTotals[b.subject]);
+          const penA = (a.subject === lastSubj ? 0.14 : 0) + (a.kg === lastKg ? 0.08 : 0);
+          const penB = (b.subject === lastSubj ? 0.14 : 0) + (b.kg === lastKg ? 0.08 : 0);
+          // Slightly balance comp vs pyq inside same subject
+          const lra = a.idx / Math.max(1, a.total);
+          const lrb = b.idx / Math.max(1, b.total);
+          const sa = ra * 0.75 + lra * 0.25 + penA;
+          const sb = rb * 0.75 + lrb * 0.25 + penB;
+          if (Math.abs(sa - sb) > 1e-6) return sa - sb;
+          return (b.items[b.idx].priority || 0) - (a.items[a.idx].priority || 0);
+        });
+        const chosen = avail[0];
+        const nextItem = chosen.items[chosen.idx++];
+        unscheduled.push(nextItem);
+        subjPicked[chosen.subject] = (subjPicked[chosen.subject] || 0) + 1;
+        lastSubj = chosen.subject;
+        lastKg = chosen.kg;
+      }
     });
 
     const scheduledItems = [];
@@ -1602,9 +1675,28 @@
       }
     }
 
+    const chosenChaps = new Set(exam.pyqChapters || []);
     let matchedComps = Array.from(matchedMap.values());
     let scopeNote = "";
-    if (!matchedComps.length && !(exam.pyqChapters || []).length) {
+
+    // If user selected PYQ chapters without explicitly picking CBME topics/codes,
+    // derive matching CBME competencies dynamically from those exact selected chapters
+    // so competencies are NEVER dropped from the exam or Sprint plan!
+    if (!matchedComps.length && chosenChaps.size > 0) {
+      chosenChaps.forEach((chName) => {
+        const mapped = findCompetenciesForChapter(subj, chName, sComps);
+        if (mapped && Array.isArray(mapped.comps)) {
+          mapped.comps.forEach((c) => matchedMap.set(c.code, c));
+        }
+      });
+      matchedComps = Array.from(matchedMap.values());
+      if (matchedComps.length > 0) {
+        matchReasons.push(`derived ${matchedComps.length} CBME from PYQ chapter(s)`);
+      }
+    }
+
+    // Fallback: auto-scope dynamically to whatever has been taught in class up to now
+    if (!matchedComps.length) {
       const taught = sComps.filter((c) => {
         const si = schedIdx?.map?.[c.code];
         return si && (si.status === "taught" || si.status === "today");
@@ -1636,10 +1728,10 @@
 
     // Match PYQ topics: explicit chapters + direct user keywords + competency topic keywords
     const pyqData = data.pyqs[subj];
-    const chosenChaps = new Set(exam.pyqChapters || []);
     if (chosenChaps.size > 0) matchReasons.push(`${chosenChaps.size} PYQ chapter(s)`);
     const mustReadPyqs = [];
     const seenPyqKey = new Set();
+    const hasExplicitUserSyllabus = topicSet.size > 0 || parsedCodes.size > 0 || directKw.length > 0 || chosenChaps.size > 0;
 
     if (pyqData) {
       if (chosenChaps.size > 0) {
@@ -1672,33 +1764,60 @@
         });
       }
       // Fill with matched-competency topic titles if still empty or no explicit chapters chosen
-      const taughtOnlyEx = state.profile.taughtScopeOnly !== false;
+      const taughtOnlyEx = state.profile.taughtScopeOnly !== false && !hasExplicitUserSyllabus;
       const taughtChapsEx = taughtOnlyEx ? getTaughtPyqChapterSet(subj, schedIdx) : null;
       if (chosenChaps.size === 0 && matchedComps.length > 0 && mustReadPyqs.length < 4) {
-        const kwSet = new Set();
-        const stop = new Set(["general", "anatomy", "physiology", "biochemistry", "upper", "lower", "human", "system", "tract", "basic", "introduction", "applied", "clinical", "features", "concepts", "principles", "topic"]);
-        matchedComps.forEach((c) => {
-          c.topicTitle.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).forEach((w) => {
-            if (w.length >= 4 && !stop.has(w)) kwSet.add(w);
-          });
-        });
-        const kws = Array.from(kwSet);
-        pyqData.chapters.forEach((ch) => {
-          if (taughtChapsEx && taughtChapsEx.size > 0 && !taughtChapsEx.has(ch.chapter)) return;
-          ch.topics.forEach((t) => {
-            const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
-            let hits = 0;
-            kws.forEach((k) => { if (hay.includes(k)) hits++; });
-            if (hits >= 1 && (t.tier === "HOT" || t.tier === "WARM" || hits >= 2)) {
+        // Prefer exact PYQ chapters mapped from matchedComps via CBME_TO_PYQ_CHAPTERS so e.g. BC4.x -> Lipid Metabolism ONLY
+        const mappedChaps = new Set(matchedComps.map((c) => chapterForCompetency(c)).filter(Boolean));
+        if (mappedChaps.size > 0 && hasExplicitUserSyllabus) {
+          pyqData.chapters.forEach((ch) => {
+            if (!mappedChaps.has(ch.chapter)) return;
+            ch.topics.forEach((t) => {
               const key = makePyqKey(subj, ch.chapter, t.topic);
               if (!seenPyqKey.has(key)) {
                 seenPyqKey.add(key);
                 const lv = state.pyqStatus[key]?.level || 0;
-                mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + hits * 2 });
+                mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + (t.type.includes("LAQ") ? 4 : 0) });
               }
-            }
+            });
           });
-        });
+        }
+        // Fallback keyword pass (strict stop words + chapter scoping)
+        if (mustReadPyqs.length === 0) {
+          const kwSet = new Set();
+          const stop = new Set([
+            "general", "anatomy", "physiology", "biochemistry", "upper", "lower", "human", "system", "tract",
+            "basic", "introduction", "applied", "clinical", "features", "concepts", "principles", "topic",
+            "metabolism", "metabolic", "chemistry", "chemical", "structure", "structures", "function", "functions",
+            "regulation", "disorder", "disorders", "disease", "diseases", "overview", "normal", "process",
+            "role", "types", "with", "from", "into", "their", "region", "body", "organ", "organs", "special", "other",
+          ]);
+          matchedComps.forEach((c) => {
+            c.topicTitle.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).forEach((w) => {
+              if (w.length >= 4 && !stop.has(w)) kwSet.add(w);
+            });
+          });
+          const kws = Array.from(kwSet);
+          if (kws.length > 0) {
+            pyqData.chapters.forEach((ch) => {
+              if (mappedChaps.size > 0 && !mappedChaps.has(ch.chapter)) return;
+              if (taughtChapsEx && taughtChapsEx.size > 0 && !taughtChapsEx.has(ch.chapter)) return;
+              ch.topics.forEach((t) => {
+                const hay = `${ch.chapter} ${t.topic}`.toLowerCase();
+                let hits = 0;
+                kws.forEach((k) => { if (hay.includes(k)) hits++; });
+                if (hits >= 1 && (t.tier === "HOT" || t.tier === "WARM" || hits >= 2)) {
+                  const key = makePyqKey(subj, ch.chapter, t.topic);
+                  if (!seenPyqKey.has(key)) {
+                    seenPyqKey.add(key);
+                    const lv = state.pyqStatus[key]?.level || 0;
+                    mustReadPyqs.push({ chapter: ch.chapter, topic: t, key, level: lv, score: (t.tier === "HOT" ? 30 : t.tier === "WARM" ? 15 : 5) + t.count * 4 + (3 - lv) * 5 + hits * 2 });
+                  }
+                }
+              });
+            });
+          }
+        }
       }
     }
 
