@@ -134,6 +134,8 @@
         vacationMode: "auto", // "auto" | "on" | "off"
         dailyCap: 10, // prioritized auto-tasks shown per day
         taughtScopeOnly: true, // keep recommendations strictly inside topics actually taught in class!
+        sprintPace: "auto", // "auto" | "light" | "balanced" | "intense" | "max"
+        sprintScope: "all", // "all" | "core_hot"
       },
       // mastery[code] = { level: 0..4, revisedAt: 'YYYY-MM-DD', note: '' }
       mastery: {},

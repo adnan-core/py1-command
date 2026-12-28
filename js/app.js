@@ -26,7 +26,10 @@
     compQuery: "",
     compLimit: 60,
     // Exam & PYQs filters
-    examSub: "PLANNER", // PLANNER | PYQS | BLUEPRINT
+    examSub: "PLANNER", // PLANNER | SPRINT | CALENDAR | PYQS | BLUEPRINT
+    sprintWindow: "90", // 14 | 30 | 90
+    sprintExam: "ALL",
+    sprintHideEmpty: false,
     pyqSubj: "PY",
     pyqChap: "ALL",
     pyqTier: "ALL",
@@ -1877,9 +1880,9 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v20</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v21</span></p>
           <div class="row-meta" style="margin-top:7px;">
-            <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">Battle Plan</button>
+            <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">90D Sprint${ev.sprintPlan?.examPlans?.length ? ` (${ev.sprintPlan.examPlans.length})` : ""}</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
             <button class="btn btn-xs" id="dashOpenCalBtn">Calendar</button>
           </div>
@@ -2594,7 +2597,7 @@
         </div>
         <div class="seg-group">
           <button class="seg-btn ${ui.examSub === "PLANNER" ? "active" : ""}" data-exsub="PLANNER">Upcoming (${ev.examAnalyses.length})</button>
-          <button class="seg-btn ${ui.examSub === "SPRINT" ? "active" : ""}" data-exsub="SPRINT">Sprint</button>
+          <button class="seg-btn ${ui.examSub === "SPRINT" ? "active" : ""}" data-exsub="SPRINT">Sprint${ev.sprintPlan?.examPlans?.length ? ` (${ev.sprintPlan.examPlans.length})` : ""}</button>
           <button class="seg-btn ${ui.examSub === "CALENDAR" ? "active" : ""}" data-exsub="CALENDAR">Calendar</button>
           <button class="seg-btn ${ui.examSub === "PYQS" ? "active" : ""}" data-exsub="PYQS">PYQs (1,240)</button>
           <button class="seg-btn ${ui.examSub === "BLUEPRINT" ? "active" : ""}" data-exsub="BLUEPRINT">Blueprint</button>
@@ -2710,48 +2713,242 @@
 
     if (ui.examSub === "SPRINT") {
       const sp = ev.sprintPlan;
+      const winDays = Number(ui.sprintWindow) || 90;
+      const selExam = ui.sprintExam && ui.sprintExam !== "ALL" && sp.examPlans.some((p) => p.id === ui.sprintExam)
+        ? ui.sprintExam
+        : "ALL";
+      const filteredDays = sp.days.filter((d) => {
+        if (d.index >= winDays) return false;
+        if (selExam !== "ALL") {
+          const hasExam = d.exams.some((ex) => ex.id === selExam);
+          const hasComp = d.comps.some((c) => c.examIds.includes(selExam));
+          const hasPyq = d.pyqs.some((p) => p.examIds.includes(selExam));
+          const hasRev = d.revs.some((r) => (r.examIds || []).includes(selExam));
+          const isPivotFor = d.pivotExamId === selExam;
+          const isMockWave = d.dayKind === "MOCK" && sp.examPlans.find((p) => p.id === selExam)?.waveId === d.waveId;
+          return hasExam || hasComp || hasPyq || hasRev || isPivotFor || isMockWave;
+        }
+        if (ui.sprintHideEmpty && d.dayKind !== "EXAM" && d.dayKind !== "MOCK" && d.dayKind !== "PIVOT" && !d.isToday && d.comps.length === 0 && d.pyqs.length === 0 && d.revs.length === 0) {
+          return false;
+        }
+        return true;
+      });
+      const paceOpts = [
+        { k: "auto", label: `Auto (${sp.autoBaseCap})` },
+        { k: "light", label: "Light (5)" },
+        { k: "balanced", label: "Balanced (7)" },
+        { k: "intense", label: "Intense (10)" },
+        { k: "max", label: "Max (14)" },
+      ];
+      const td = sp.todayDoneSummary || { comps: 0, pyqs: 0, tasks: 0, remaining: 0 };
+
       return header + `
         <div class="card" style="margin-bottom:12px;">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Day-by-Day Battle Plan → ${esc(sp.targetName)}</h2>
-              <div class="muted mono" style="font-size:10.5px;">Target date ${esc(sp.targetDate)} (${sp.daysUntil}d left) · ${sp.prepDays} study days + ${sp.mockDays} mock/revision buffer days</div>
+              <h2 class="card-title">Ever-Calculating 90-Day Multi-Exam Sprint</h2>
+              <div class="muted mono" style="font-size:10.5px;">
+                ${esc(sp.startDate)} → ${esc(sp.endDate)} (${sp.horizonDays}d) · ${sp.examPlans.length} exam(s) · ${sp.waves.length} wave(s) · Auto-recalculates on every mark, study log &amp; exam edit
+              </div>
             </div>
-            <span class="badge badge-warn">${sp.totalBacklogQueued} CBME · ${sp.totalHotQueued} HOT PYQs</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="badge ${sp.overallStatusCls}">${esc(sp.overallStatus)}</span>
+              <button class="btn btn-sm btn-primary" id="spAddExamBtn">+ Add Exam</button>
+            </div>
           </div>
-          <div class="callout" style="font-size:11.5px;margin-bottom:10px;">
-            Vacation days automatically carry <strong>1.5× study load</strong> so class days stay realistic. Final <strong>${sp.mockDays} days</strong> are reserved strictly for full mocks, diagrams, flowcharts &amp; pathways.
-            ${sp.overflowBacklog > 0 ? ` (${sp.overflowBacklog} extra lower-priority backlog items queue up as you clear these.)` : ""}
+
+          <div class="kpi-mini" style="margin-bottom:10px;">
+            <div class="kpi-cell" style="padding:8px;">
+              <div class="kpi-val" style="font-size:16px;">${sp.examPlans.length}<span class="muted" style="font-size:11px;"> / ${sp.waves.length}w</span></div>
+              <div class="kpi-lbl">Exams in Next 90d</div>
+            </div>
+            <div class="kpi-cell" style="padding:8px;">
+              <div class="kpi-val" style="font-size:16px;">${sp.totalCoreQueued}<span class="muted" style="font-size:11px;">/${sp.totalBacklogQueued}</span></div>
+              <div class="kpi-lbl">Core / Total CBME · ${sp.totalHotQueued} HOT</div>
+            </div>
+            <div class="kpi-cell" style="padding:8px;">
+              <div class="kpi-val" style="font-size:16px;">${sp.baseDailyCap}<span class="muted" style="font-size:11px;"> / ${sp.vacDailyCap}v</span></div>
+              <div class="kpi-lbl">Daily Units (Class / Vac 1.5×)</div>
+            </div>
+            <div class="kpi-cell" style="padding:8px;">
+              <div class="kpi-val" style="font-size:16px;">${sp.examPlans.length ? `${sp.avgReadinessNow}% → ${sp.avgReadinessProjected}%` : "—"}</div>
+              <div class="kpi-lbl">Avg Exam Readiness Projection</div>
+            </div>
+          </div>
+
+          <div class="sprint-controls">
+            <div class="sprint-ctrl-group">
+              <span class="mono muted" style="font-size:10px;">WINDOW</span>
+              <div class="seg-group">
+                <button class="seg-btn ${winDays === 14 ? "active" : ""}" data-sp-win="14">14d</button>
+                <button class="seg-btn ${winDays === 30 ? "active" : ""}" data-sp-win="30">30d</button>
+                <button class="seg-btn ${winDays === 90 ? "active" : ""}" data-sp-win="90">All ${sp.horizonDays}d</button>
+              </div>
+            </div>
+            <div class="sprint-ctrl-group">
+              <span class="mono muted" style="font-size:10px;">PACE</span>
+              <select class="select" id="spPaceSelect" style="width:auto;padding:4px 8px;font-size:12px;">
+                ${paceOpts.map((o) => `<option value="${o.k}" ${sp.paceMode === o.k ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="sprint-ctrl-group">
+              <span class="mono muted" style="font-size:10px;">SCOPE</span>
+              <div class="seg-group">
+                <button class="seg-btn ${sp.scopeMode === "all" ? "active" : ""}" data-sp-scope="all">All Matched</button>
+                <button class="seg-btn ${sp.scopeMode === "core_hot" ? "active" : ""}" data-sp-scope="core_hot">Core + HOT</button>
+              </div>
+            </div>
+            <div class="sprint-ctrl-group">
+              <button class="btn btn-xs ${ui.sprintHideEmpty ? "btn-active" : ""}" id="spToggleEmptyBtn">${ui.sprintHideEmpty ? "Showing Busy Days" : "Hide Rest Days"}</button>
+              ${selExam !== "ALL" ? `<button class="btn btn-xs" id="spClearExamFilterBtn">Show All Exams</button>` : ""}
+            </div>
+          </div>
+
+          <div class="sprint-insights">
+            ${sp.insights.map((ins) => `<div class="callout ${ins.cls}" style="font-size:11.5px;margin:0;">${esc(ins.text)}</div>`).join("")}
+            <div class="callout" style="font-size:11.5px;margin:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+              <span><strong>Today (${esc(ev.refDate)}):</strong> <span class="mono">${td.comps}</span> CBME raised to L2+ · <span class="mono">${td.pyqs}</span> PYQ practiced · <span class="mono">${td.tasks}</span> task(s) checked · <span class="mono">${td.remaining}</span> remaining in today's slot.</span>
+              <span class="mono muted" style="font-size:10.5px;">${sp.totalSharedItems} shared ×2+ · ${sp.secondPassCount} 2nd-pass revs · ${sp.totalRevsQueued} total revs</span>
+            </div>
+          </div>
+
+          ${sp.examPlans.length ? `
+            <div class="label" style="margin-bottom:6px;">3-Month Exam Feasibility Board (${sp.examPlans.length})</div>
+            <div class="table-wrap" style="margin-bottom:14px;">
+              <table class="bbs">
+                <thead>
+                  <tr><th>Date</th><th>Exam</th><th>Status</th><th>Queued Plan</th><th>Now → Projected</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  ${sp.examPlans.map((ep) => {
+                    const isActiveFilter = selExam === ep.id;
+                    return `
+                      <tr style="${isActiveFilter ? "background:var(--accent-soft);" : ""}">
+                        <td class="mono" style="white-space:nowrap;">
+                          ${esc(ep.date)}
+                          <div class="muted" style="font-size:10px;">${ep.daysLeft === 0 ? "TODAY" : `${ep.daysLeft}d left`}</div>
+                        </td>
+                        <td>
+                          <div class="fw-600" style="font-size:12px;">${subjBadge(ep.subject)} ${esc(ep.name)}</div>
+                          <div class="muted mono" style="font-size:10px;margin-top:2px;">
+                            ${esc(ep.type)}${ep.isPracticalExam ? " · PRAC FOCUS" : ""} · ${esc(ep.waveLabel)}${ep.sharedCount > 0 ? ` · ${ep.sharedCount} shared` : ""}
+                          </div>
+                        </td>
+                        <td style="white-space:nowrap;">
+                          <span class="badge ${ep.statusCls}">${esc(ep.status)}</span>
+                          ${ep.overflowCount > 0 ? `<div class="mono" style="font-size:10px;color:var(--danger);margin-top:2px;">${ep.overflowCount} deferred${ep.overflowCoreHot ? ` (${ep.overflowCoreHot} Core/HOT)` : ""}</div>` : ""}
+                        </td>
+                        <td class="mono" style="font-size:11px;white-space:nowrap;">
+                          ${ep.schedComps} CBME (${ep.schedCore}C) · ${ep.schedPyqs} PYQ (${ep.schedHot}H)
+                          <div class="muted" style="font-size:10px;">${ep.requiredUnits} units req</div>
+                        </td>
+                        <td>
+                          <div class="sprint-proj-track">
+                            <div class="sprint-proj-bar" title="Current ${ep.currentReadiness}% → Projected ${ep.projectedReadiness}%">
+                              <div class="sprint-proj-fill" style="width:${ep.projectedReadiness}%"></div>
+                              <div class="sprint-proj-now" style="width:${ep.currentReadiness}%"></div>
+                            </div>
+                            <span class="mono" style="font-size:10.5px;white-space:nowrap;">${ep.currentReadiness}%→<strong>${ep.projectedReadiness}%</strong></span>
+                          </div>
+                        </td>
+                        <td style="white-space:nowrap;">
+                          <button class="btn btn-xs ${isActiveFilter ? "btn-active" : ""}" data-sp-exam="${esc(ep.id)}">${isActiveFilter ? "Focused" : "Focus"}</button>
+                          <button class="btn btn-xs" data-edit-exam="${esc(ep.id)}">Edit</button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : ""}
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="label" style="margin:0;">Day-by-Day Adaptive Schedule (${filteredDays.length} day${filteredDays.length === 1 ? "" : "s"}${selExam !== "ALL" ? " · filtered" : ""})</span>
+            <span class="muted mono" style="font-size:10px;">Click any CBME code to update mastery · Click ✓ on a PYQ to advance Todo→Read→Written→Ready</span>
           </div>
           <div class="table-wrap">
             <table class="bbs">
-              <thead><tr><th>Date</th><th>Phase</th><th>Assigned CBME &amp; HOT PYQs</th></tr></thead>
+              <thead><tr><th>Date &amp; Load</th><th>Phase</th><th>Assigned Exams, CBME, PYQs &amp; Spaced Revisions</th></tr></thead>
               <tbody>
-                ${sp.days.map((d) => {
-                  const isToday = d.date === ev.refDate;
+                ${filteredDays.length ? filteredDays.map((d) => {
+                  const rowCls = d.dayKind === "EXAM"
+                    ? "sprint-row-exam"
+                    : d.isToday
+                      ? "sprint-row-today"
+                      : d.dayKind === "PIVOT"
+                        ? "sprint-row-pivot"
+                        : d.dayKind === "MOCK"
+                          ? "sprint-row-mock"
+                          : (d.comps.length === 0 && d.pyqs.length === 0 && d.revs.length === 0 ? "sprint-empty-row" : "");
+                  const loadCls = d.loadPct >= 96 ? "is-full" : d.loadPct >= 78 ? "is-high" : "";
+                  const showComps = selExam === "ALL" ? d.comps : d.comps.filter((c) => c.examIds.includes(selExam));
+                  const showPyqs = selExam === "ALL" ? d.pyqs : d.pyqs.filter((p) => p.examIds.includes(selExam));
+                  const showRevs = selExam === "ALL" ? d.revs : d.revs.filter((r) => (r.examIds || []).includes(selExam));
                   return `
-                    <tr style="${isToday ? "background:var(--accent-soft);" : ""}">
-                      <td class="mono" style="white-space:nowrap;">${esc(d.date)}${isToday ? ` <span class="badge badge-accent">TODAY</span>` : ""}</td>
+                    <tr class="${rowCls}">
+                      <td class="mono" style="white-space:nowrap;">
+                        <div>${esc(d.date)} <span class="muted">${esc(d.weekday)}</span>${d.isToday ? ` <span class="badge badge-accent">TODAY</span>` : ""}</div>
+                        ${d.capacity > 0 ? `
+                          <div class="sprint-load">
+                            <div class="sprint-load-bar"><div class="sprint-load-fill ${loadCls}" style="width:${d.loadPct}%"></div></div>
+                            <div class="muted" style="font-size:9.5px;margin-top:2px;">${d.loadUnits.toFixed(1)}/${d.capacity}u (${d.loadPct}%)</div>
+                          </div>
+                        ` : `<div class="muted" style="font-size:9.5px;margin-top:2px;">Exam day</div>`}
+                      </td>
                       <td style="white-space:nowrap;"><span class="badge ${d.phaseCls}">${esc(d.phase)}</span></td>
                       <td>
-                        ${d.mockNote ? `<div class="fw-600" style="font-size:12px;">${esc(d.mockNote)}</div>` : `
-                          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:${d.pyqs.length ? "5px" : "0"};">
-                            ${d.comps.length ? d.comps.map((c) => {
-                              const lv = st.mastery[c.code]?.level || 0;
-                              return `<span class="chip-code" data-open-comp="${esc(c.code)}" style="${lv >= 2 ? "border-color:var(--ok);color:var(--ok);" : ""}">${esc(c.code)}</span>`;
-                            }).join("") : `<span class="muted" style="font-size:11.5px;">Catch-up / light revision</span>`}
+                        ${d.dayKind === "EXAM" ? `
+                          <div style="display:flex;flex-direction:column;gap:4px;">
+                            ${d.exams.map((ex) => `
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                ${subjBadge(ex.subject)}
+                                <span class="fw-700" style="font-size:12.5px;">${esc(ex.name)}</span>
+                                <span class="badge">${esc(ex.type)}</span>
+                                <span class="badge ${ex.readiness >= 60 ? "badge-ok" : ex.readiness >= 40 ? "badge-warn" : "badge-danger"}">Readiness ${ex.readiness}%</span>
+                              </div>
+                            `).join("")}
+                            ${d.nextAfterExamNote ? `<div class="muted" style="font-size:11px;">${esc(d.nextAfterExamNote)}</div>` : ""}
                           </div>
-                          ${d.pyqs.map((p) => `
-                            <div style="font-size:11.5px;margin-top:2px;">
-                              ${subjBadge(p.subj)} <span class="badge badge-hot">HOT ${p.topic.count}×</span>
-                              <button class="btn btn-xs" style="margin-left:4px;" data-ex-open-pyq="${esc(p.topic.topic)}" data-ex-pyq-subj="${p.subj}">${esc(p.topic.topic.slice(0, 56))}</button>
+                        ` : `
+                          ${d.mockNote ? `<div class="fw-600" style="font-size:12px;margin-bottom:${showComps.length || showPyqs.length || showRevs.length ? "5px" : "0"};">${esc(d.mockNote)}</div>` : ""}
+                          ${showComps.length ? `
+                            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:${showPyqs.length ? "4px" : "0"};">
+                              ${showComps.map((c) => {
+                                const lv = st.mastery[c.code]?.level || 0;
+                                const tip = `${c.code} · ${c.topicTitle} (${c.core ? "CORE" : "Non-Core"}, L${lv})${c.examLabels.length ? " · For: " + c.examLabels.join(", ") : ""}`;
+                                return `<span class="chip-code" data-open-comp="${esc(c.code)}" title="${esc(tip)}" style="${lv >= 2 ? "border-color:var(--ok);color:var(--ok);" : c.isPracticalMatch ? "border-color:var(--py);" : ""}">${esc(c.code)}${c.isTrueCrossExam ? `<span class="sprint-chip-shared">×${c.sharedCount}</span>` : ""}</span>`;
+                              }).join("")}
                             </div>
-                          `).join("")}
+                          ` : ""}
+                          ${showPyqs.map((p) => {
+                            const lv = st.pyqStatus[p.pyqKey]?.level || 0;
+                            const nextLv = Math.min(3, lv + 1);
+                            return `
+                              <div class="sprint-pyq-line">
+                                ${subjBadge(p.subject)}
+                                <span class="badge ${p.topic.tier === "HOT" ? "badge-hot" : p.topic.tier === "WARM" ? "badge-warm" : "badge-cold"}">${p.topic.tier} ${p.topic.count}×</span>
+                                ${p.isTrueCrossExam ? `<span class="badge badge-warn">×${p.sharedCount} exams</span>` : ""}
+                                <button class="btn btn-xs" data-ex-open-pyq="${esc(p.topic.topic)}" data-ex-pyq-subj="${p.subject}" title="${esc("For: " + (p.examLabels || []).join(", "))}">${esc(p.topic.topic.slice(0, 52))}${p.topic.topic.length > 52 ? "…" : ""}</button>
+                                <button class="btn btn-xs ${lv >= 2 ? "btn-active" : ""}" data-sp-bump-pyq="${esc(p.pyqKey)}" data-sp-plvl="${nextLv}" title="Advance PYQ status to ${esc(Engine.PYQ_LABELS[nextLv])}">${lv >= 3 ? "Ready" : `✓ ${Engine.PYQ_LABELS[nextLv]}`}</button>
+                              </div>
+                            `;
+                          }).join("")}
+                          ${showRevs.length ? `
+                            <div class="sprint-rev-line">
+                              ${showRevs.map((r) => `
+                                <span class="sprint-chip-rev" ${r.refType === "comp" ? `data-open-comp="${esc(r.code)}"` : `data-ex-open-pyq="${esc(r.topicTitle)}" data-ex-pyq-subj="${esc(r.subject)}"`} title="${esc((r.isReinforce ? "2nd-pass recall: " : "Due spaced rev: ") + r.topicTitle)}">
+                                  REV ${esc(r.refType === "comp" ? r.code : r.topicTitle.slice(0, 20))}
+                                </span>
+                              `).join("")}
+                            </div>
+                          ` : ""}
+                          ${!d.mockNote && !showComps.length && !showPyqs.length && !showRevs.length ? `<span class="muted" style="font-size:11.5px;">Light buffer / active recall / catch-up rest day</span>` : ""}
                         `}
                       </td>
                     </tr>
                   `;
-                }).join("")}
+                }).join("") : `<tr><td colspan="3" class="muted" style="text-align:center;padding:18px;">No days match the current Sprint filters.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -3368,6 +3565,45 @@
     if (exAdd) exAdd.onclick = () => openExamModal();
     const exEmptyAdd = document.getElementById("exEmptyAddBtn");
     if (exEmptyAdd) exEmptyAdd.onclick = () => openExamModal();
+    const spAddExam = document.getElementById("spAddExamBtn");
+    if (spAddExam) spAddExam.onclick = () => openExamModal();
+    document.querySelectorAll("[data-sp-win]").forEach((btn) => {
+      btn.onclick = () => { ui.sprintWindow = btn.getAttribute("data-sp-win"); render(); };
+    });
+    const spPace = document.getElementById("spPaceSelect");
+    if (spPace) spPace.onchange = () => {
+      Store.updateProfile({ sprintPace: spPace.value });
+      toast(`Sprint pace → ${spPace.value.toUpperCase()} (recalculated)`);
+      render();
+    };
+    document.querySelectorAll("[data-sp-scope]").forEach((btn) => {
+      btn.onclick = () => {
+        const sc = btn.getAttribute("data-sp-scope");
+        Store.updateProfile({ sprintScope: sc });
+        toast(sc === "core_hot" ? "Sprint scope: Core + HOT triage" : "Sprint scope: All matched syllabus");
+        render();
+      };
+    });
+    const spHide = document.getElementById("spToggleEmptyBtn");
+    if (spHide) spHide.onclick = () => { ui.sprintHideEmpty = !ui.sprintHideEmpty; render(); };
+    const spClearEx = document.getElementById("spClearExamFilterBtn");
+    if (spClearEx) spClearEx.onclick = () => { ui.sprintExam = "ALL"; render(); };
+    document.querySelectorAll("[data-sp-exam]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute("data-sp-exam");
+        ui.sprintExam = ui.sprintExam === id ? "ALL" : id;
+        render();
+      };
+    });
+    document.querySelectorAll("[data-sp-bump-pyq]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.getAttribute("data-sp-bump-pyq");
+        const lv = Number(btn.getAttribute("data-sp-plvl"));
+        Store.setPyqStatus(key, lv);
+        toast(`PYQ → ${Engine.PYQ_LABELS[lv]} · Sprint recalculated`);
+        render();
+      };
+    });
     document.querySelectorAll("[data-edit-exam]").forEach((btn) => {
       btn.onclick = () => {
         const entry = st.exams.find((x) => x.id === btn.getAttribute("data-edit-exam"));

@@ -785,102 +785,754 @@
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
   }
 
-  /** Build a day-by-day Vacation -> Next Sessional Sprint Plan ending 1 day before the target exam. */
-  function buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar) {
+  /** Build an ever-calculating, deadline-aware 90-day multi-exam Sprint Plan covering ALL upcoming exams in the next 3 months. */
+  function buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar, examAnalyses, backlog, hotCandidates, dueRevisions, duePyqRevisions) {
+    const HORIZON_MAX = 90;
     const calBlocks = (data.calendar && Array.isArray(data.calendar.blocks)) ? data.calendar.blocks : [];
-    const exams = (state.exams || [])
-      .filter((e) => e.date > refDate)
-      .sort((a, b) => a.date.localeCompare(b.date));
-    const targetExam =
-      exams.find((e) => e.type === "Sessional" && daysBetween(refDate, e.date) <= 90) ||
-      exams.find((e) => daysBetween(refDate, e.date) <= 90) ||
-      null;
-    const endDate = targetExam ? addDaysISO(targetExam.date, -1) : addDaysISO(refDate, 13);
-    const totalDays = Math.max(1, Math.min(35, daysBetween(refDate, endDate) + 1));
-
-    // Pool: unfinished Block 1 taught backlog (Core first) + weak HOT PYQs + 1W ahead projected items
+    const paceMode = state.profile.sprintPace || "auto";
+    const scopeMode = state.profile.sprintScope || "all";
+    const coreHotOnly = scopeMode === "core_hot";
     const comps = data.competencies.competencies;
-    const backlogPool = comps
-      .filter((c) => {
-        const si = schedIdx.map[c.code];
-        return si && (si.status === "taught" || si.status === "today") && ((state.mastery[c.code]?.level) || 0) <= 1;
-      })
-      .sort((a, b) => {
-        const ra = subjectStats[a.subject]?.readiness ?? 50;
-        const rb = subjectStats[b.subject]?.readiness ?? 50;
-        if (a.core !== b.core) return a.core ? -1 : 1;
-        return ra - rb;
-      });
+    const compMap = {};
+    comps.forEach((c) => { compMap[c.code] = c; });
 
-    const aheadPool = (aheadRadar?.items || [])
-      .filter((x) => x.level < 2 && !backlogPool.some((b) => b.code === x.comp.code))
-      .map((x) => x.comp);
+    // Schedule map by date for Sunday / holiday / teaching-day capacity detection
+    const schedByDate = {};
+    (data.schedule || []).forEach((d) => { schedByDate[d.date] = d; });
 
-    const taughtOnly = state.profile.taughtScopeOnly !== false;
-    const hotPool = [];
-    SUBJECTS.forEach((subj) => {
-      const taughtChaps = taughtOnly ? getTaughtPyqChapterSet(subj, schedIdx) : null;
-      (data.pyqs[subj]?.chapters || []).forEach((ch) => {
-        if (taughtChaps && taughtChaps.size > 0 && !taughtChaps.has(ch.chapter)) return;
-        ch.topics.forEach((t) => {
-          if (t.tier !== "HOT") return;
-          const key = makePyqKey(subj, ch.chapter, t.topic);
-          if (((state.pyqStatus[key]?.level) || 0) >= 2) return;
-          hotPool.push({ subj, chapter: ch.chapter, topic: t, key });
+    const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const weekdayOf = (iso) => WEEKDAYS[new Date(iso + "T00:00:00").getDay()];
+    const isSundayISO = (iso) => new Date(iso + "T00:00:00").getDay() === 0;
+    const isVacDate = (iso) => calBlocks.some((b) => (b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY") && iso >= b.from && iso <= b.to);
+    const isSchedHoliday = (iso) => {
+      const sd = schedByDate[iso];
+      if (!sd || !sd.sessions || !sd.sessions.length) return false;
+      return sd.sessions.every((s) => s.type === "HOLIDAY" || s.subject === "OTHER");
+    };
+
+    // 1. Collect ALL upcoming exams in the next 90 days (including today = daysLeft 0)
+    const sprintExamLabel = (ex) => {
+      const base = shortExamLabel(ex.name);
+      if (/\b(AN|PY|BC|CM|Prac)\b/i.test(base)) return base;
+      return `${base} ${ex.subject || ""}`.trim();
+    };
+
+    const isAutoPracMatch = (ea) => !!(ea.isPracticalExam && ea.isAutoScoped);
+
+    const activeExamAnalyses = (Array.isArray(examAnalyses) ? examAnalyses : [])
+      .filter((ea) => ea && ea.daysLeft >= 0 && ea.daysLeft < HORIZON_MAX)
+      .sort((a, b) => a.exam.date.localeCompare(b.exam.date) || (a.exam.subject || "").localeCompare(b.exam.subject || ""));
+
+    const hasExams = activeExamAnalyses.length > 0;
+    const lastExamDate = hasExams ? activeExamAnalyses[activeExamAnalyses.length - 1].exam.date : addDaysISO(refDate, 29);
+    const horizonDays = hasExams
+      ? Math.min(HORIZON_MAX, Math.max(14, daysBetween(refDate, lastExamDate) + 1))
+      : 30;
+
+    // 2. Group nearby exams into waves (gap <= 3 days between consecutive exam dates)
+    const waves = [];
+    activeExamAnalyses.forEach((ea) => {
+      const prevWave = waves[waves.length - 1];
+      if (prevWave && daysBetween(prevWave.endDate, ea.exam.date) <= 3) {
+        prevWave.exams.push(ea);
+        if (ea.exam.date > prevWave.endDate) prevWave.endDate = ea.exam.date;
+        if (!prevWave.subjects.includes(ea.exam.subject)) prevWave.subjects.push(ea.exam.subject);
+      } else {
+        waves.push({
+          id: `wave_${waves.length + 1}`,
+          index: waves.length + 1,
+          startDate: ea.exam.date,
+          endDate: ea.exam.date,
+          subjects: [ea.exam.subject],
+          exams: [ea],
+          hasMajor: false,
+          mockDays: 0,
+          mockStartDate: ea.exam.date,
+          label: "",
         });
-      });
+      }
     });
-    hotPool.sort((a, b) => b.topic.count - a.topic.count);
+    const examWaveMap = {};
+    waves.forEach((w) => {
+      w.hasMajor = w.exams.some((ea) => /sessional|university|model|final|prelim/i.test(`${ea.exam.type || ""} ${ea.exam.name || ""}`));
+      const daysUntilWave = daysBetween(refDate, w.startDate);
+      if (daysUntilWave <= 1) w.mockDays = 0;
+      else if (w.hasMajor) w.mockDays = daysUntilWave >= 10 ? 3 : daysUntilWave >= 6 ? 2 : 1;
+      else w.mockDays = daysUntilWave >= 4 ? 1 : 0;
 
-    // Build day slots & reserve the final 3 days (when >= 6 days left) for Revision & Mocks
-    const mockDays = totalDays >= 6 ? 3 : totalDays >= 3 ? 1 : 0;
-    const prepDays = Math.max(1, totalDays - mockDays);
-    const days = [];
-    for (let i = 0; i < totalDays; i++) {
-      const date = addDaysISO(refDate, i);
-      const isVac = calBlocks.some((b) => (b.kind === "VACATION" || b.kind === "STUDY_HOLIDAY") && date >= b.from && date <= b.to);
-      const isMock = i >= prepDays;
-      days.push({
-        date,
-        phase: isMock ? "MOCK / REV" : isVac ? "VACATION" : "CLASS + PREP",
-        phaseCls: isMock ? "badge-danger" : isVac ? "badge-warn" : "badge-accent",
-        weight: isMock ? 0 : isVac ? 1.5 : 1.0,
-        comps: [],
-        pyqs: [],
-        mockNote: isMock
-          ? (i === totalDays - 3 ? "AN Mock + Diagrams / Relations" : i === totalDays - 2 ? "PY Mock + Flowcharts / Curves" : "BC Mock + Pathways & Final Pass")
-          : "",
-      });
-    }
+      // Ensure wave mock buffer never collides backward into an earlier wave's exam date
+      const prevWave = waves[w.index - 2];
+      if (prevWave && w.mockDays > 0) {
+        const gapAfterPrev = Math.max(0, daysBetween(prevWave.endDate, w.startDate) - 1);
+        w.mockDays = Math.min(w.mockDays, gapAfterPrev);
+      }
+      w.mockStartDate = w.mockDays > 0 ? addDaysISO(w.startDate, -w.mockDays) : w.startDate;
+      w.label = w.exams.length === 1
+        ? sprintExamLabel(w.exams[0].exam)
+        : (() => {
+            const m = String(w.exams[0].exam.name || "").match(/^(\d+(?:st|nd|rd|th)\s+Sessional)/i);
+            return m ? `${m[1]} Wave (${w.exams.length})` : `Exam Wave ${w.index} (${w.exams.length})`;
+          })();
+      w.exams.forEach((ea) => { examWaveMap[ea.exam.id] = w; });
+    });
 
-    // Distribute backlog + ahead competencies weighted across vacation (1.5x) vs class days (1.0x)
-    const studyComps = [...backlogPool.slice(0, 60), ...aheadPool.slice(0, 12)];
-    const wSum = days.reduce((a, d) => a + d.weight, 0) || 1;
-    let cIdx = 0;
-    let pIdx = 0;
-    days.forEach((d, i) => {
-      if (d.weight === 0) return;
-      const share = Math.round((d.weight / wSum) * studyComps.length);
-      const count = i === prepDays - 1 ? Math.max(0, studyComps.length - cIdx) : Math.max(0, Math.min(8, share));
-      d.comps = studyComps.slice(cIdx, cIdx + count);
-      cIdx += d.comps.length;
-      const pqCount = d.phase === "VACATION" ? 2 : 1;
-      if (pIdx < hotPool.length) {
-        d.pyqs = hotPool.slice(pIdx, pIdx + pqCount);
-        pIdx += d.pyqs.length;
+    // 3. Build calendar day slots across the full horizon
+    const examsByDate = {};
+    activeExamAnalyses.forEach((ea) => {
+      if (!examsByDate[ea.exam.date]) examsByDate[ea.exam.date] = [];
+      examsByDate[ea.exam.date].push(ea);
+    });
+    const mockDateInfo = {};
+    const pivotDateInfo = {};
+    waves.forEach((w) => {
+      // Reserve mock/eve days strictly before wave.startDate
+      for (let m = w.mockDays; m >= 1; m--) {
+        const md = addDaysISO(w.startDate, -m);
+        if (md < refDate || examsByDate[md]) continue;
+        const revIdx = w.mockDays - m; // 0..mockDays-1
+        let note = "";
+        if (w.exams.length === 1) {
+          const ex = w.exams[0];
+          const sName = SUBJ_NAMES[ex.exam.subject] || ex.exam.subject;
+          note = ex.isPracticalExam
+            ? `${sName} Spotters, Viva & OSPE Drill (${sprintExamLabel(ex.exam)})`
+            : `${sName} Mock + High-Yield Diagrams / Flowcharts (${sprintExamLabel(ex.exam)})`;
+        } else {
+          const subjOrder = w.subjects.filter((s) => SUBJECTS.includes(s));
+          const focusSubj = subjOrder.length ? subjOrder[revIdx % subjOrder.length] : "AN";
+          const focusHint = focusSubj === "AN" ? "Diagrams, Relations & Spotters" : focusSubj === "PY" ? "Flowcharts, Graphs & Mechanisms" : "Pathways, Cycles & Clinicals";
+          note = revIdx === w.mockDays - 1 && w.mockDays >= 2
+            ? `${w.label} Final Rapid Pass (${w.subjects.join("/")}) + ${SUBJ_NAMES[focusSubj]} ${focusHint}`
+            : `${SUBJ_NAMES[focusSubj]} Mock + ${focusHint} (${w.label})`;
+        }
+        mockDateInfo[md] = { wave: w, note, subjects: w.subjects.slice() };
+      }
+      // Mark gap days *inside* a wave (between consecutive exams) as INTER-EXAM PIVOT
+      const span = daysBetween(w.startDate, w.endDate);
+      for (let o = 1; o < span; o++) {
+        const gd = addDaysISO(w.startDate, o);
+        if (gd < refDate || examsByDate[gd]) continue;
+        const nextEx = w.exams.find((ea) => ea.exam.date > gd);
+        if (nextEx) {
+          pivotDateInfo[gd] = {
+            wave: w,
+            nextExam: nextEx,
+            subjects: [nextEx.exam.subject],
+            note: `Pivot → ${sprintExamLabel(nextEx.exam)} (${nextEx.exam.subject} ${nextEx.isPracticalExam ? "Spotters / Viva / OSPE" : "HOT PYQs + Quick Diagrams"})`,
+          };
+        }
       }
     });
 
+    const days = [];
+    for (let i = 0; i < horizonDays; i++) {
+      const date = addDaysISO(refDate, i);
+      const dayExams = examsByDate[date] || [];
+      const isExamDay = dayExams.length > 0;
+      const mockInfo = !isExamDay ? mockDateInfo[date] : null;
+      const pivotInfo = !isExamDay && !mockInfo ? pivotDateInfo[date] : null;
+      const isVac = isVacDate(date);
+      const isSun = isSundayISO(date);
+      const isHol = isSchedHoliday(date);
+
+      let phase = "CLASS + PREP";
+      let phaseCls = "badge-accent";
+      let dayKind = "CLASS";
+      let mult = 1.0;
+
+      if (isExamDay) {
+        phase = "EXAM DAY";
+        phaseCls = "badge-danger";
+        dayKind = "EXAM";
+        mult = 0;
+      } else if (pivotInfo) {
+        phase = "PIVOT";
+        phaseCls = "badge-hot";
+        dayKind = "PIVOT";
+        mult = 0.65;
+      } else if (mockInfo) {
+        phase = "MOCK / REV";
+        phaseCls = "badge-danger";
+        dayKind = "MOCK";
+        mult = 0.25;
+      } else if (isVac) {
+        phase = "VACATION";
+        phaseCls = "badge-warn";
+        dayKind = "VACATION";
+        mult = 1.5;
+      } else if (isSun || isHol) {
+        phase = isHol ? "HOLIDAY" : "SUNDAY";
+        phaseCls = "badge-ok";
+        dayKind = isHol ? "HOLIDAY" : "SUNDAY";
+        mult = 1.25;
+      }
+
+      days.push({
+        index: i,
+        date,
+        weekday: weekdayOf(date),
+        isToday: date === refDate,
+        isVac,
+        isSunday: isSun,
+        dayKind,
+        phase,
+        phaseCls,
+        mult,
+        capacity: 0,
+        loadUnits: 0,
+        loadPct: 0,
+        exams: dayExams.map((ea) => ({
+          id: ea.exam.id,
+          name: ea.exam.name,
+          shortName: shortExamLabel(ea.exam.name),
+          subject: ea.exam.subject,
+          type: ea.exam.type,
+          isPracticalExam: !!ea.isPracticalExam,
+          readiness: Math.round(ea.readiness),
+        })),
+        waveId: isExamDay ? (examWaveMap[dayExams[0].exam.id]?.id || "") : (mockInfo?.wave?.id || pivotInfo?.wave?.id || ""),
+        mockNote: mockInfo ? mockInfo.note : (pivotInfo ? pivotInfo.note : ""),
+        pivotExamId: pivotInfo ? pivotInfo.nextExam.exam.id : "",
+        nextAfterExamNote: isExamDay ? (() => {
+          const nextEx = activeExamAnalyses.find((ea) => ea.exam.date > date);
+          return nextEx ? `After exam: rest & glance at ${sprintExamLabel(nextEx.exam)} (${nextEx.exam.subject}, in ${daysBetween(date, nextEx.exam.date)}d).` : "";
+        })() : "",
+        comps: [],
+        pyqs: [],
+        revs: [],
+      });
+    }
+
+    // 4. Collect unique work items across ALL upcoming exams in the 90-day horizon
+    //    Deduplicate across exams so shared topics get studied ONCE & boost multiple papers!
+    const workMap = new Map();
+    const addWorkItem = (key, payload, ea, effDeadline) => {
+      let existing = workMap.get(key);
+      if (!existing) {
+        existing = {
+          key,
+          ...payload,
+          examIds: [],
+          examLabels: [],
+          deadline: ea.exam.date,
+          effDeadline,
+          isPracticalMatch: !!ea.isPracticalExam && !!payload.isPractical,
+        };
+        workMap.set(key, existing);
+      } else {
+        if (effDeadline < existing.effDeadline) existing.effDeadline = effDeadline;
+        if (ea.exam.date < existing.deadline) existing.deadline = ea.exam.date;
+        if (ea.isPracticalExam && payload.isPractical) existing.isPracticalMatch = true;
+        if ((payload.priorityBoost || 0) > (existing.priorityBoost || 0)) existing.priorityBoost = payload.priorityBoost;
+      }
+      if (!existing.examIds.includes(ea.exam.id)) {
+        existing.examIds.push(ea.exam.id);
+        existing.examLabels.push(sprintExamLabel(ea.exam));
+        // Only count cross-exam leverage when it's NOT a redundant auto-scoped practical mirroring its own theory exam
+        if (!isAutoPracMatch(ea)) {
+          existing.nonAutoPracExamCount = (existing.nonAutoPracExamCount || 0) + 1;
+        }
+      }
+    };
+
+    if (hasExams) {
+      activeExamAnalyses.forEach((ea) => {
+        const wave = examWaveMap[ea.exam.id];
+        // New learning targets finish strictly before the wave's mock buffer (or before exam day for post-wave pivot practicals)
+        let effDeadline = wave ? wave.mockStartDate : ea.exam.date;
+        if (ea.isPracticalExam && wave && ea.exam.date > wave.startDate) {
+          effDeadline = ea.exam.date;
+        }
+        if (effDeadline <= refDate) effDeadline = ea.exam.date;
+
+        const sReadiness = subjectStats[ea.exam.subject]?.readiness ?? 50;
+        const passRiskBoost = subjectStats[ea.exam.subject]?.passRisk ? 20 : sReadiness < 50 ? 10 : 0;
+        let gaps = Array.isArray(ea.sprintGaps) ? ea.sprintGaps : (ea.coreGaps || []);
+        let pyqList = Array.isArray(ea.sprintPyqs) ? ea.sprintPyqs : (ea.mustReadPyqs || []);
+
+        // For auto-scoped Practical/Viva exams, focus specifically on Practical/Histology/DOAP competencies
+        // rather than duplicating 100% of the subject's theory syllabus & theory PYQs.
+        if (isAutoPracMatch(ea)) {
+          const pracOnly = gaps.filter((g) => isPracticalCompetency(g.comp) || isHistologyCompetency(g.comp));
+          if (pracOnly.length >= 4) {
+            gaps = pracOnly;
+            pyqList = []; // practicals drill spotters/histology/DOAP, not written theory LAQs
+          }
+        }
+        const hasManyUnstudied = gaps.filter((x) => x.level <= 1).length >= 18;
+
+        gaps.forEach((g) => {
+          const c = g.comp;
+          const lv = g.level;
+          const isPrac = isPracticalCompetency(c) || isHistologyCompetency(c);
+          if (coreHotOnly) {
+            if (ea.isPracticalExam ? !(isPrac || c.core) : !c.core) return;
+            if (lv >= 2) return;
+          }
+          if (lv >= 2 && hasManyUnstudied) return;
+          const units = lv >= 2 ? 0.5 : c.core ? (lv === 0 ? 1.0 : 0.85) : 0.7;
+          const roiTier = (c.core && lv <= 1) || (ea.isPracticalExam && isPrac && lv <= 1) ? 0 : lv <= 1 ? 1 : 2;
+          const priority = (c.core ? 40 : 16) + (lv === 0 ? 12 : lv === 1 ? 7 : 2) + passRiskBoost + (ea.isPracticalExam && isPrac ? 18 : 0);
+          addWorkItem(`comp:${c.code}`, {
+            kind: "comp",
+            code: c.code,
+            subject: c.subject,
+            topicTitle: c.topicTitle,
+            description: c.description,
+            core: !!c.core,
+            level: lv,
+            isPractical: isPrac,
+            roiTier,
+            units,
+            priority,
+            priorityBoost: 0,
+            nonAutoPracExamCount: 0,
+          }, ea, effDeadline);
+        });
+
+        pyqList.forEach((p) => {
+          const t = p.topic;
+          if (coreHotOnly && t.tier !== "HOT") return;
+          if (t.tier === "COLD" && p.level >= 1) return;
+          const units = t.tier === "HOT" ? 1.15 : t.tier === "WARM" ? 0.85 : 0.6;
+          const roiTier = t.tier === "HOT" ? 0 : t.tier === "WARM" ? 1 : 2;
+          const priority = (t.tier === "HOT" ? 48 : t.tier === "WARM" ? 26 : 12) + Math.min(18, t.count * 2.5) + (3 - p.level) * 5 + passRiskBoost + (t.type.includes("LAQ") ? 5 : 0);
+          addWorkItem(`pyq:${p.key}`, {
+            kind: "pyq",
+            pyqKey: p.key,
+            subject: ea.exam.subject,
+            chapter: p.chapter,
+            topic: t,
+            level: p.level,
+            isPractical: false,
+            roiTier,
+            units,
+            priority,
+            priorityBoost: 0,
+            nonAutoPracExamCount: 0,
+          }, ea, effDeadline);
+        });
+      });
+    } else {
+      // Fallback when no exams entered: 30-day catch-up & retention sprint on taught backlog + HOT PYQs
+      const fallbackDeadline = addDaysISO(refDate, 29);
+      const fakeEa = { exam: { id: "catchup", name: "Revision & Backlog Sprint", date: fallbackDeadline, subject: "AN" }, isPracticalExam: false };
+      (backlog || []).slice(0, 60).forEach((c) => {
+        if (coreHotOnly && !c.core) return;
+        const lv = state.mastery[c.code]?.level || 0;
+        addWorkItem(`comp:${c.code}`, {
+          kind: "comp",
+          code: c.code,
+          subject: c.subject,
+          topicTitle: c.topicTitle,
+          description: c.description,
+          core: !!c.core,
+          level: lv,
+          isPractical: isPracticalCompetency(c) || isHistologyCompetency(c),
+          units: c.core ? 1.0 : 0.7,
+          priority: (c.core ? 35 : 15) + (lv === 0 ? 10 : 5),
+        }, fakeEa, fallbackDeadline);
+      });
+      (hotCandidates || []).slice(0, 24).forEach((h) => {
+        addWorkItem(`pyq:${h.key}`, {
+          kind: "pyq",
+          pyqKey: h.key,
+          subject: h.subj,
+          chapter: h.chapter,
+          topic: h.topic,
+          level: state.pyqStatus[h.key]?.level || 0,
+          isPractical: false,
+          units: 1.1,
+          priority: 44 + Math.min(18, h.topic.count * 2.5),
+        }, fakeEa, fallbackDeadline);
+      });
+    }
+
+    // Add due spaced-repetition items so retention stays locked in
+    (dueRevisions || []).slice(0, 12).forEach((r) => {
+      if (workMap.has(`comp:${r.code}`)) {
+        const it = workMap.get(`comp:${r.code}`);
+        it.priority += 16;
+        it.isDueRev = true;
+        return;
+      }
+      const c = compMap[r.code];
+      if (!c) return;
+      if (coreHotOnly && !c.core) return;
+      const soonestEx = activeExamAnalyses.find((ea) => ea.exam.subject === c.subject) || activeExamAnalyses[0];
+      const deadline = soonestEx ? soonestEx.exam.date : addDaysISO(refDate, 14);
+      workMap.set(`rev_comp:${r.code}`, {
+        key: `rev_comp:${r.code}`,
+        kind: "rev",
+        refType: "comp",
+        code: c.code,
+        subject: c.subject,
+        topicTitle: c.topicTitle,
+        level: r.level,
+        nextLevel: Math.min(4, r.level + 1),
+        age: r.age,
+        interval: r.interval,
+        units: 0.5,
+        priority: 36 + Math.min(18, Math.round(r.ratio * 6)),
+        examIds: soonestEx ? [soonestEx.exam.id] : [],
+        examLabels: soonestEx ? [shortExamLabel(soonestEx.exam.name)] : [],
+        deadline,
+        effDeadline: addDaysISO(refDate, Math.min(6, Math.max(1, daysBetween(refDate, deadline)))),
+      });
+    });
+
+    (duePyqRevisions || []).slice(0, 8).forEach((r) => {
+      if (workMap.has(`pyq:${r.key}`)) {
+        const it = workMap.get(`pyq:${r.key}`);
+        it.priority += 14;
+        it.isDueRev = true;
+        return;
+      }
+      if (coreHotOnly && r.tier !== "HOT") return;
+      const soonestEx = activeExamAnalyses.find((ea) => ea.exam.subject === r.subj) || activeExamAnalyses[0];
+      const deadline = soonestEx ? soonestEx.exam.date : addDaysISO(refDate, 14);
+      workMap.set(`rev_pyq:${r.key}`, {
+        key: `rev_pyq:${r.key}`,
+        kind: "rev",
+        refType: "pyq",
+        pyqKey: r.key,
+        subject: r.subj,
+        topicTitle: r.topic,
+        tier: r.tier,
+        count: r.count,
+        level: r.level,
+        nextLevel: Math.min(3, r.level + 1),
+        age: r.age,
+        interval: r.interval,
+        units: 0.55,
+        priority: 34 + Math.min(16, Math.round(r.ratio * 6)),
+        examIds: soonestEx ? [soonestEx.exam.id] : [],
+        examLabels: soonestEx ? [shortExamLabel(soonestEx.exam.name)] : [],
+        deadline,
+        effDeadline: addDaysISO(refDate, Math.min(6, Math.max(1, daysBetween(refDate, deadline)))),
+      });
+    });
+
+    // Multi-exam leverage bonus (shared across 2+ distinct exams -> HUGE ROI!)
+    const workItems = Array.from(workMap.values()).map((it) => {
+      const trueShared = Math.max(it.nonAutoPracExamCount || 0, it.examIds.length > 1 ? 1 : 0);
+      const isCrossExam = (it.nonAutoPracExamCount || 0) > 1;
+      return {
+        ...it,
+        roiTier: typeof it.roiTier === "number" ? it.roiTier : (it.kind === "rev" ? 0 : 1),
+        sharedCount: isCrossExam ? it.nonAutoPracExamCount : (it.examIds.length > 1 ? it.examIds.length : trueShared),
+        isTrueCrossExam: isCrossExam,
+        priority: it.priority + (isCrossExam ? (it.nonAutoPracExamCount - 1) * 20 : 0),
+      };
+    });
+
+    // 5. Compute sustainable base daily capacity (auto via EDF prefix-max math, or manual pace preset)
+    const manualBase = { light: 5.0, balanced: 7.0, intense: 10.0, max: 14.0 };
+    let peakRequiredRate = 0;
+    let peakRateExamName = "";
+    if (hasExams) {
+      const uniqueDeadlines = Array.from(new Set(workItems.map((it) => it.effDeadline))).sort();
+      uniqueDeadlines.forEach((dl) => {
+        const cumUnits = workItems.filter((it) => it.effDeadline <= dl).reduce((a, it) => a + it.units, 0);
+        const availMult = days.filter((d) => d.date < dl).reduce((a, d) => a + d.mult, 0);
+        const rate = availMult > 0 ? cumUnits / availMult : cumUnits;
+        if (rate > peakRequiredRate) {
+          peakRequiredRate = rate;
+          const ex = activeExamAnalyses.find((ea) => ea.exam.date >= dl) || activeExamAnalyses[0];
+          peakRateExamName = ex ? sprintExamLabel(ex.exam) : dl;
+        }
+      });
+    } else {
+      const totUnits = workItems.reduce((a, it) => a + it.units, 0);
+      const totMult = days.reduce((a, d) => a + d.mult, 0) || 1;
+      peakRequiredRate = totUnits / totMult;
+    }
+
+    const autoBaseCap = Math.max(5.0, Math.min(12.0, Math.round(peakRequiredRate * 1.08 * 2) / 2));
+    const baseDailyCap = manualBase[paceMode] || autoBaseCap;
+    days.forEach((d) => {
+      d.capacity = d.mult > 0 ? Math.max(d.dayKind === "PIVOT" ? 3.0 : d.dayKind === "MOCK" ? 1.5 : 1.0, Math.round(baseDailyCap * d.mult * 2) / 2) : 0;
+    });
+
+    // 6. EDF + ROI Tier (ALL subjects' Core+HOT finish before ANY subject's Non-Core/WARM!) + Priority + Interleaving
+    const unscheduled = workItems.slice().sort((a, b) => {
+      if (a.effDeadline !== b.effDeadline) return a.effDeadline.localeCompare(b.effDeadline);
+      if (a.roiTier !== b.roiTier) return a.roiTier - b.roiTier;
+      return b.priority - a.priority;
+    });
+
+    const scheduledItems = [];
+    const overflowItems = [];
+    const placedDateByKey = {};
+
+    function assignItemToDay(d, it) {
+      d.loadUnits = Math.round((d.loadUnits + it.units) * 100) / 100;
+      d.loadPct = d.capacity > 0 ? Math.min(100, Math.round((d.loadUnits / d.capacity) * 100)) : 0;
+      if (it.kind === "comp") d.comps.push(it);
+      else if (it.kind === "pyq") d.pyqs.push(it);
+      else d.revs.push(it);
+      placedDateByKey[it.key] = d.date;
+      scheduledItems.push(it);
+    }
+
+    unscheduled.forEach((it) => {
+      const allowedDays = days.filter((d) => {
+        if (d.mult <= 0 || d.capacity <= 0) return false;
+        if (d.date >= it.effDeadline) return false;
+        if (d.dayKind === "MOCK" && it.kind === "comp" && it.level === 0) return false;
+        if (d.dayKind === "PIVOT" && it.subject && d.pivotExamId && !it.examIds.includes(d.pivotExamId)) return false;
+        return (d.loadUnits + it.units) <= (d.capacity + 0.35);
+      });
+
+      if (!allowedDays.length) {
+        // Fallback: allow tight packing onto any non-exam day strictly before exam.date for high-yield Core/HOT/Rev
+        const emergencyDays = days.filter((d) => d.dayKind !== "EXAM" && d.date < it.deadline && (d.dayKind !== "PIVOT" || !d.pivotExamId || it.examIds.includes(d.pivotExamId)) && (d.loadUnits + it.units) <= (d.capacity + 0.8));
+        if (emergencyDays.length && (it.core || (it.topic && it.topic.tier === "HOT") || it.kind === "rev")) {
+          const target = emergencyDays[emergencyDays.length - 1];
+          assignItemToDay(target, it);
+          return;
+        }
+        overflowItems.push(it);
+        return;
+      }
+
+      // Interleave gently among the earliest 4 feasible days so subjects rotate naturally without delaying deadlines
+      const candidates = allowedDays.slice(0, Math.min(4, allowedDays.length));
+      let bestDay = candidates[0];
+      let bestScore = -Infinity;
+      candidates.forEach((d, rankIdx) => {
+        const sameSubjCount = [...d.comps, ...d.pyqs, ...d.revs].filter((x) => x.subject === it.subject).length;
+        const fillRatio = d.capacity > 0 ? d.loadUnits / d.capacity : 1;
+        let score = -rankIdx * 2.2 - sameSubjCount * 2.6 - fillRatio * 3.0;
+        if (d.dayKind === "PIVOT" && it.examIds.includes(d.pivotExamId)) score += 6;
+        if (d.dayKind === "VACATION" && it.kind !== "rev") score += 1.4;
+        if (it.kind === "rev" && d.isToday) score += 2.0;
+        if (score > bestScore) {
+          bestScore = score;
+          bestDay = d;
+        }
+      });
+      assignItemToDay(bestDay, it);
+    });
+
+    // 7. Spaced Second-Pass Reinforcement (REV pass 2-7 days before exam for high-yield Core/HOT placed early)
+    let secondPassCount = 0;
+    scheduledItems.forEach((it) => {
+      if (it.kind === "rev") return;
+      if (!(it.core || (it.topic && it.topic.tier === "HOT"))) return;
+      const placedDate = placedDateByKey[it.key];
+      if (!placedDate) return;
+      const gapToExam = daysBetween(placedDate, it.deadline);
+      if (gapToExam < 9) return;
+      const idealRevStart = addDaysISO(it.deadline, -7);
+      const idealRevEnd = addDaysISO(it.deadline, -2);
+      const revDay = days.find((d) =>
+        d.dayKind !== "EXAM" &&
+        d.date >= idealRevStart &&
+        d.date <= idealRevEnd &&
+        d.date > placedDate &&
+        (d.loadUnits + 0.45) <= d.capacity
+      );
+      if (revDay && revDay.revs.length < 4) {
+        const revItem = {
+          key: `reinforce:${it.key}`,
+          kind: "rev",
+          refType: it.kind,
+          code: it.code || "",
+          pyqKey: it.pyqKey || "",
+          subject: it.subject,
+          topicTitle: it.kind === "comp" ? it.topicTitle : it.topic?.topic || "",
+          isReinforce: true,
+          units: 0.45,
+          examIds: it.examIds,
+          examLabels: it.examLabels,
+        };
+        revDay.revs.push(revItem);
+        revDay.loadUnits = Math.round((revDay.loadUnits + 0.45) * 100) / 100;
+        revDay.loadPct = revDay.capacity > 0 ? Math.min(100, Math.round((revDay.loadUnits / revDay.capacity) * 100)) : 0;
+        secondPassCount++;
+      }
+    });
+
+    // 8. Per-Exam Feasibility & Readiness Projection Table
+    const examPlans = activeExamAnalyses.map((ea) => {
+      const wave = examWaveMap[ea.exam.id];
+      const relScheduled = scheduledItems.filter((it) => it.examIds.includes(ea.exam.id));
+      const relOverflow = overflowItems.filter((it) => it.examIds.includes(ea.exam.id));
+      const schedComps = relScheduled.filter((it) => it.kind === "comp").length;
+      const schedPyqs = relScheduled.filter((it) => it.kind === "pyq").length;
+      const schedCore = relScheduled.filter((it) => it.kind === "comp" && it.core).length;
+      const schedHot = relScheduled.filter((it) => it.kind === "pyq" && it.topic?.tier === "HOT").length;
+      const overCore = relOverflow.filter((it) => it.kind === "comp" && it.core).length;
+      const overHot = relOverflow.filter((it) => it.kind === "pyq" && it.topic?.tier === "HOT").length;
+      const sharedCount = relScheduled.filter((it) => it.sharedCount > 1).length;
+      const reqUnits = [...relScheduled, ...relOverflow].reduce((a, it) => a + it.units, 0);
+      const availCap = days.filter((d) => d.date < (wave ? wave.mockStartDate : ea.exam.date)).reduce((a, d) => a + d.capacity, 0);
+
+      const totalC = Math.max(1, ea.totalComps);
+      const compLiftPct = (schedComps / totalC) * 58; // lifting L0/L1 -> L2/L3 (average +58% of L4 per cleared comp)
+      const hotTotal = Math.max(1, ea.hotTotal || schedHot || 1);
+      const pyqLiftPct = ea.hotTotal > 0 ? (schedHot / hotTotal) * 67 : compLiftPct * 0.5;
+      const pastMarks = subjectStats[ea.exam.subject]?.marks?.pct ?? null;
+      const rawLift = pastMarks !== null ? (0.45 * compLiftPct + 0.30 * pyqLiftPct) : (0.58 * compLiftPct + 0.42 * pyqLiftPct);
+      const projectedReadiness = Math.min(96, Math.round(Math.max(ea.readiness, ea.readiness + rawLift)));
+
+      let status = "ON TRACK";
+      let statusCls = "badge-ok";
+      if (relScheduled.length === 0 && relOverflow.length === 0) {
+        status = ea.readiness >= 75 ? "READY" : "CLEAR";
+        statusCls = "badge-ok";
+      } else if (overCore > 0 || overHot > 0) {
+        status = "OVERFLOW";
+        statusCls = "badge-danger";
+      } else if (relOverflow.length > 0 || (availCap > 0 && reqUnits / availCap > 0.88)) {
+        status = "TIGHT";
+        statusCls = "badge-warn";
+      }
+
+      return {
+        id: ea.exam.id,
+        name: ea.exam.name,
+        shortName: sprintExamLabel(ea.exam),
+        subject: ea.exam.subject,
+        type: ea.exam.type,
+        date: ea.exam.date,
+        daysLeft: ea.daysLeft,
+        isPracticalExam: !!ea.isPracticalExam,
+        waveId: wave?.id || "",
+        waveLabel: wave?.label || "",
+        currentReadiness: Math.round(ea.readiness),
+        projectedReadiness,
+        totalComps: ea.totalComps,
+        schedComps,
+        schedPyqs,
+        schedCore,
+        schedHot,
+        sharedCount: relScheduled.filter((it) => it.isTrueCrossExam).length,
+        overflowCount: relOverflow.length,
+        overflowCoreHot: overCore + overHot,
+        requiredUnits: Math.round(reqUnits * 10) / 10,
+        status,
+        statusCls,
+        estBand: ea.estBand,
+      };
+    });
+
+    // 9. Today's live activity tracking
+    const todayCompsDone = Object.values(state.mastery || {}).filter((m) => m && m.revisedAt === refDate && (m.level || 0) >= 2).length;
+    const todayPyqsDone = Object.values(state.pyqStatus || {}).filter((p) => p && p.practicedAt === refDate && (p.level || 0) >= 1).length;
+    const todayTasksDone = Object.keys((state.todoDone && state.todoDone[refDate]) || {}).length;
+    const todaySlot = days[0] || null;
+    const todayRemainingCount = todaySlot ? (todaySlot.comps.length + todaySlot.pyqs.length + todaySlot.revs.length) : 0;
+
+    // 10. Overall status + Optimizer Insights (ever-recalculating diagnostics)
+    const totalScheduledComps = scheduledItems.filter((it) => it.kind === "comp").length;
+    const totalScheduledPyqs = scheduledItems.filter((it) => it.kind === "pyq").length;
+    const totalScheduledRevs = scheduledItems.filter((it) => it.kind === "rev").length;
+    const totalCoreQueued = scheduledItems.filter((it) => it.kind === "comp" && it.core).length;
+    const totalHotQueued = scheduledItems.filter((it) => it.kind === "pyq" && it.topic?.tier === "HOT").length;
+    const totalSharedItems = scheduledItems.filter((it) => it.isTrueCrossExam).length;
+    const vacDaysLeft = days.filter((d) => d.dayKind === "VACATION").length;
+    const overflowCoreHot = overflowItems.filter((it) => it.core || it.topic?.tier === "HOT").length;
+    const avgNow = examPlans.length ? Math.round(examPlans.reduce((a, p) => a + p.currentReadiness, 0) / examPlans.length) : 0;
+    const avgProj = examPlans.length ? Math.round(examPlans.reduce((a, p) => a + p.projectedReadiness, 0) / examPlans.length) : 0;
+
+    let overallStatus = "OPTIMAL";
+    let overallStatusCls = "badge-ok";
+    if (overflowCoreHot > 0) {
+      overallStatus = "OVERLOADED";
+      overallStatusCls = "badge-danger";
+    } else if (overflowItems.length > 0 || peakRequiredRate > baseDailyCap * 0.92) {
+      overallStatus = "TIGHT";
+      overallStatusCls = "badge-warn";
+    } else if (scheduledItems.length === 0) {
+      overallStatus = "CLEAR";
+      overallStatusCls = "badge-ok";
+    }
+
+    const insights = [];
+    if (hasExams) {
+      const waveCount = waves.length;
+      if (overflowCoreHot > 0) {
+        insights.push({
+          cls: "callout-danger",
+          text: `${overflowCoreHot} Core/HOT item(s) cannot fit before their exam deadline at ${baseDailyCap} units/day (${paceMode}). Bump Pace to Intense/Max or switch Scope to "Core + HOT" to protect passing marks first.`,
+        });
+      } else if (overflowItems.length > 0) {
+        insights.push({
+          cls: "callout-warn",
+          text: `All Core & HOT items fit! ${overflowItems.length} lower-priority Non-Core/WARM item(s) deferred past deadline at ${baseDailyCap} units/day. Raise Pace if you want full coverage.`,
+        });
+      } else {
+        insights.push({
+          cls: "callout-ok",
+          text: `Optimal schedule locked: all ${examPlans.length} exam(s) across ${waveCount} wave(s) fit before their mock buffers at ${baseDailyCap} units/class day (${(baseDailyCap * 1.5).toFixed(1)} on vacation).`,
+        });
+      }
+      if (peakRateExamName && peakRequiredRate > 0) {
+        insights.push({
+          cls: "callout",
+          text: `Peak bottleneck: ${peakRateExamName} drives the required rate (${peakRequiredRate.toFixed(1)} units/class day).${vacDaysLeft > 0 ? ` Front-loading ${vacDaysLeft} vacation day(s) at 1.5× keeps normal class days lighter.` : ""}`,
+        });
+      }
+      if (totalSharedItems > 0) {
+        insights.push({
+          cls: "callout",
+          text: `Cross-exam synergy: ${totalSharedItems} high-ROI item(s) cover 2+ upcoming exams — deduplicated & prioritized so you study them once for multiple papers.`,
+        });
+      }
+      const bigWave = waves.find((w) => w.exams.length >= 2);
+      if (bigWave) {
+        insights.push({
+          cls: "callout-warn",
+          text: `Clustered wave detected: ${bigWave.label} (${bigWave.startDate} → ${bigWave.endDate}). Pre-wave mock buffer (${bigWave.mockDays}d) + inter-exam pivot days are auto-reserved.`,
+        });
+      }
+    } else {
+      insights.push({
+        cls: "callout",
+        text: `No exams scheduled in the next 90 days — running a 30-day adaptive catch-up & retention sprint. Add any exam date to switch instantly to deadline-optimized scheduling.`,
+      });
+    }
+
+    const firstExam = activeExamAnalyses[0] || null;
     return {
-      targetName: targetExam ? targetExam.name : "Upcoming Revision Sprint",
-      targetDate: targetExam ? targetExam.date : endDate,
-      daysUntil: targetExam ? daysBetween(refDate, targetExam.date) : totalDays,
-      totalDays,
-      prepDays,
-      mockDays,
-      totalBacklogQueued: studyComps.length,
-      totalHotQueued: Math.min(hotPool.length, pIdx),
-      overflowBacklog: Math.max(0, backlogPool.length - 60),
+      mode: hasExams ? "multi-exam" : "catchup",
+      paceMode,
+      scopeMode,
+      horizonDays,
+      startDate: refDate,
+      endDate: days[days.length - 1]?.date || refDate,
+      baseDailyCap,
+      vacDailyCap: Math.round(baseDailyCap * 1.5 * 2) / 2,
+      peakRequiredRate: Math.round(peakRequiredRate * 10) / 10,
+      peakRateExamName,
+      autoBaseCap,
+      overallStatus,
+      overallStatusCls,
+      targetName: firstExam ? (waves[0]?.exams.length > 1 ? waves[0].label : firstExam.exam.name) : "Upcoming Revision Sprint",
+      targetDate: firstExam ? firstExam.exam.date : (days[days.length - 1]?.date || refDate),
+      daysUntil: firstExam ? firstExam.daysLeft : horizonDays,
+      totalDays: horizonDays,
+      prepDays: days.filter((d) => d.dayKind !== "EXAM" && d.dayKind !== "MOCK").length,
+      mockDays: days.filter((d) => d.dayKind === "MOCK" || d.dayKind === "PIVOT").length,
+      examDaysCount: days.filter((d) => d.dayKind === "EXAM").length,
+      vacDaysLeft,
+      totalBacklogQueued: totalScheduledComps,
+      totalHotQueued,
+      totalPyqsQueued: totalScheduledPyqs,
+      totalRevsQueued: totalScheduledRevs,
+      totalCoreQueued,
+      totalSharedItems,
+      secondPassCount,
+      overflowBacklog: overflowItems.length,
+      overflowCoreHot,
+      avgReadinessNow: avgNow,
+      avgReadinessProjected: avgProj,
+      todayDoneSummary: { comps: todayCompsDone, pyqs: todayPyqsDone, tasks: todayTasksDone, remaining: todayRemainingCount },
+      waves,
+      examPlans,
+      insights,
       days,
     };
   }
@@ -1116,6 +1768,9 @@
       prepDays,
       mustReadPyqs: mustReadPyqs.filter((p) => p.level < 3).slice(0, 10),
       coreGaps: coreGaps.slice(0, 12),
+      sprintPyqs: mustReadPyqs.filter((p) => p.level < 3),
+      sprintGaps: coreGaps,
+      isPracticalExam: /practical|viva|ospe|osce|doap/i.test(`${exam.type || ""} ${exam.name || ""}`),
       remainingComps,
       remainingHotCount: remainingHot.length,
     };
@@ -2225,7 +2880,7 @@
       advice.push({ cls: "callout", text: `No marks logged yet. Add your FA-1, viva, PCT, or self-quiz scores under "Marks & Judge" to activate score-calibrated readiness judging.` });
     }
 
-    const sprintPlan = buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar);
+    const sprintPlan = buildSprintPlan(data, state, refDate, schedIdx, subjectStats, aheadRadar, examAnalyses, backlog, hotCandidates, dueRevisions, duePyqRevisions);
     const heatmap = buildHeatmapData(state, refDate, 12);
 
     return {
