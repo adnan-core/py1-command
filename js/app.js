@@ -1884,7 +1884,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v23</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v24</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">90D Sprint${ev.sprintPlan?.examPlans?.length ? ` (${ev.sprintPlan.examPlans.length})` : ""}</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>

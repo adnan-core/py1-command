@@ -39,9 +39,245 @@
     );
   }
 
+  /** CBME-PDF-grounded histology / microanatomy detector (checks description first to avoid mixed umbrella titles like AN43). */
   function isHistologyCompetency(c) {
-    const txt = `${c?.topicTitle || ""} ${c?.description || ""}`.toLowerCase();
-    return /histolog|microscop|slide|spotter|stain/.test(txt);
+    const desc = String(c?.description || "").toLowerCase();
+    const title = String(c?.topicTitle || "").toLowerCase();
+    if (/\b(histolog\w*|microscop\w*|microanatom\w*|slide|slides|spotter\w*|stain\w*|ultrastructur\w*)\b/.test(desc)) return true;
+    const isMixedUmbrella = /\b(joints|radiography|surface marking|embryology)\b/.test(title);
+    if (!isMixedUmbrella && /\b(histolog\w*|integumentary|blood vessels|glands & lymphoid|epithelium|connective tissue|muscle histology|nervous tissue histology)\b/.test(title)) {
+      return true;
+    }
+    return false;
+  }
+
+  /** CBME-PDF-grounded embryology / development detector (checks description first to avoid mixed umbrella titles like AN43). */
+  function isEmbryologyCompetency(c) {
+    const desc = String(c?.description || "").toLowerCase();
+    const title = String(c?.topicTitle || "").toLowerCase();
+    if (/\b(embryolog\w*|develop\w*|fetal|foetal|placenta\w*|zygote|blastocyst|gastrul\w*|somite\w*|teratogen\w*|pharyngeal\s+arch\w*|branchial\w*|primitive\s+streak|congenital|anomal\w*|twinning|twins|prenatal|amniocentesis|chorion\w*|umbilical|notochord|neural\s+tube|bilaminar|trilaminar|fertiliz\w*|fertilis\w*|gametogen\w*|spermatogen\w*|oogen\w*|atrial\s+septal|ventricular\s+septal)\b/.test(desc)) {
+      return true;
+    }
+    const isMixedUmbrella = /\b(joints|radiography|surface marking|histology)\b/.test(title);
+    if (!isMixedUmbrella && /\b(introduction to embryology|gametogenesis|second week|3rd to 8th week|fetal membranes|prenatal diagnosis)\b/.test(title)) {
+      return true;
+    }
+    return false;
+  }
+
+  /** Standard medical/English word-boundary term variants (no topic hardcoding). */
+  function expandMedTokenVariants(word) {
+    const w = String(word || "").toLowerCase().trim();
+    if (!w) return [];
+    const out = new Set([w]);
+    // Plurals: -ies <-> -y
+    if (w.length >= 5 && w.endsWith("ies")) out.add(w.slice(0, -3) + "y");
+    else if (w.length >= 4 && w.endsWith("y") && !/[aeiou]y$/.test(w)) out.add(w.slice(0, -1) + "ies");
+    // Plurals: -ches/-shes/-xes/-sses/-zes -> strip -es (fixes "arches" -> "arch", NOT "arche"!)
+    if (w.length >= 5 && /(ch|sh|x|ss|z)es$/.test(w)) out.add(w.slice(0, -2));
+    else if (w.length >= 4 && /(ch|sh|x|ss|z)$/.test(w)) out.add(w + "es");
+    // Generic trailing -s plural
+    if (w.length >= 4 && w.endsWith("s") && !/(ss|us|is|es)$/.test(w)) out.add(w.slice(0, -1));
+    else if (w.length >= 4 && !/(s|x|z|ch|sh|y)$/.test(w)) out.add(w + "s");
+    // Latin neuter -on <-> -a (e.g. ganglion <-> ganglia, mitochondrion <-> mitochondria)
+    if (w.length >= 6 && w.endsWith("on")) out.add(w.slice(0, -2) + "a");
+    else if (w.length >= 5 && w.endsWith("ia") && w !== "fascia" && w !== "media" && w !== "tibia" && w !== "hernia") {
+      out.add(w.slice(0, -1) + "on");
+    }
+    // Standard derivational suffixes: -tic <-> -sis (diagnostic <-> diagnosis), -um <-> -al (septum <-> septal)
+    if (w.length >= 7 && w.endsWith("stic")) out.add(w.slice(0, -3) + "is");
+    else if (w.length >= 7 && w.endsWith("tic")) out.add(w.slice(0, -3) + "sis");
+    else if (w.length >= 7 && w.endsWith("sis")) out.add(w.slice(0, -2) + "tic");
+    if (w.length >= 6 && w.endsWith("um")) out.add(w.slice(0, -2) + "al");
+    else if (w.length >= 6 && w.endsWith("al") && !/(normal|general|internal|external|cranial|clinical|canal|portal|renal|spinal|branchial)$/.test(w)) {
+      out.add(w.slice(0, -2) + "um");
+    }
+    // Common British/American spellings in CBME PDF
+    if (w.includes("foet")) out.add(w.replace(/foet/g, "fet"));
+    else if (w.includes("fet")) out.add(w.replace(/fet/g, "foet"));
+    if (w.includes("haem")) out.add(w.replace(/haem/g, "hem"));
+    if (w.includes("fertilis")) out.add(w.replace(/fertilis/g, "fertiliz"));
+    return Array.from(out);
+  }
+
+  function hasWordMatch(hayLower, word) {
+    const vars = expandMedTokenVariants(word);
+    for (const v of vars) {
+      const esc = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`\\b${esc}\\b`, "i").test(hayLower)) return true;
+    }
+    return false;
+  }
+
+  function hasPhraseMatch(hayLower, tokens) {
+    if (!tokens.length) return false;
+    const pat = tokens
+      .map((t) => {
+        const alts = expandMedTokenVariants(t).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        return `(?:${alts.join("|")})`;
+      })
+      .join("\\s+");
+    return new RegExp(`\\b${pat}\\b`, "i").test(hayLower);
+  }
+
+  const SYLLABUS_FILLER_STOP = new Set([
+    "exam", "test", "tests", "sessional", "first", "second", "third", "fourth", "final", "mock", "internal",
+    "theory", "practical", "practicals", "viva", "voce", "ospe", "doap", "epad", "paper", "part", "block",
+    "batch", "unit", "chapter", "topic", "topics", "syllabus", "notes", "focus", "based", "questions",
+    "question", "mcqs", "mcq", "saqs", "saq", "laqs", "laq", "marks", "mark", "clinical", "cases", "case",
+    "official", "mtmc", "academic", "calendar", "auto", "scoped", "taught", "competencies", "until", "refine",
+    "general", "basic", "introduction", "applied", "features", "feature", "concepts", "principles", "anatomy",
+    "physiology", "biochemistry", "medicine", "community", "with", "from", "into", "about", "that", "this",
+    "your", "only", "days", "mins", "hour", "hours", "week", "date", "time", "revision", "and", "the", "for",
+    "are", "all", "not", "but", "has", "have", "will", "you", "can", "of", "in", "on", "to", "or", "by", "as",
+    "micro", "macro", "gross", "stage", "stages", "thick", "thin", "large", "small", "major", "minor",
+    "function", "functions", "type", "types", "derivative", "derivatives", "anomaly", "anomalies",
+    "development", "structure", "structures", "system", "part", "region", "slide", "slides", "spotter",
+    "spotters", "basis", "normal", "overview", "process", "regulation", "disorder", "disorders", "disease",
+    "diseases", "metabolism", "metabolic", "chemistry", "histology", "microanatomy", "embryology",
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+    "2026", "2027", "mbbs", "cbme", "phase", "year",
+  ]);
+
+  function detectModalityCue(rawClause) {
+    const t = String(rawClause || "").toLowerCase();
+    if (/\b(micro\s*anatomy|microanatom\w*|histolog\w*|slides?|spotters?|microscop\w*)\b/.test(t)) return "HISTO";
+    if (/\b(embryolog\w*|development\w*|derivatives?|fetal|foetal|placenta\w*|prenatal|twinning|twins|primitive\s+streak|congenital|anomal\w*|septal|septum|branchial|pharyngeal\s+arch\w*)\b/.test(t)) return "EMBRYO";
+    if (/\b(gross\s*anatomy|dissection|surface\s+marking|osteology|radiograph\w*)\b/.test(t)) return "GROSS";
+    return null;
+  }
+
+  /** Split free-text syllabus into modality-tagged clauses (carrying section header modality across comma lists). */
+  function parseSyllabusClauses(text) {
+    const cleaned = String(text || "")
+      .replace(/[–—]/g, "-")
+      .replace(/\b(AN|PY|BC)\s*[:\-_]?\s*\d+\.\d+(?:\s*(?:[-,&/]|and|to)\s*(?:(?:AN|PY|BC)\s*)?(?:\d+\.)?\d+)*/gi, " ");
+    const rawParts = cleaned.split(/[,;\n]+|\.(?=\s|$)|(?=\b\d+\.\s+[A-Za-z])/).map((s) => s.trim()).filter(Boolean);
+    const clauses = [];
+    let activeModality = null;
+
+    rawParts.forEach((raw) => {
+      const stripped = raw.replace(/^\d+\.\s*/, "").trim();
+      if (!stripped) return;
+      const cue = detectModalityCue(stripped);
+      if (cue) activeModality = cue;
+      const modality = cue || activeModality;
+
+      // Strip leading modality heading prefixes like "Micro anatomy of -", "Stages of development of", "Derivative of"
+      const body = stripped
+        .replace(/^\s*(micro\s*anatomy|microanatomy|histology|embryology|gross\s*anatomy|stages?\s+of\s+development|development|derivatives?)\s*(of\s*)?[-:]?\s*/i, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .trim();
+
+      const allWords = body.split(/\s+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+      const tokens = allWords.filter((w) => !SYLLABUS_FILLER_STOP.has(w));
+      if (!tokens.length) return;
+      // Head noun is usually the last meaningful token (e.g. "thick skin" -> "skin", "pharyngeal arches" -> "arches")
+      clauses.push({
+        raw: stripped,
+        modality,
+        tokens,
+        head: tokens[tokens.length - 1],
+      });
+    });
+    return clauses;
+  }
+
+  /** Match free-text syllabus clauses against CBME PDF competencies with modality gates, word boundaries & IDF weighting. */
+  function matchSyllabusTextToComps(rawText, sComps) {
+    const clauses = parseSyllabusClauses(rawText);
+    if (!clauses.length || !Array.isArray(sComps) || !sComps.length) return { matched: [], clauses };
+
+    // Build live IDF table across the subject's CBME competencies (no hardcoded weights!)
+    const N = sComps.length;
+    const compTexts = sComps.map((c) => {
+      const desc = String(c.description || "").toLowerCase();
+      const title = String(c.topicTitle || "").toLowerCase();
+      return {
+        c,
+        desc,
+        title,
+        full: `${title} ${desc}`,
+        isHisto: isHistologyCompetency(c),
+        isEmbryo: isEmbryologyCompetency(c),
+      };
+    });
+
+    const idfCache = new Map();
+    const getIdf = (tok) => {
+      if (idfCache.has(tok)) return idfCache.get(tok);
+      let df = 0;
+      for (const ct of compTexts) {
+        if (hasWordMatch(ct.full, tok)) df++;
+      }
+      const idf = Math.log((N + 1) / (df + 1));
+      idfCache.set(tok, idf);
+      return idf;
+    };
+
+    const matchedMap = new Map();
+    clauses.forEach((cl) => {
+      // Strictly gate pool by official CBME PDF modality when clause carries one
+      const pool = compTexts.filter((ct) => {
+        if (cl.modality === "HISTO") return ct.isHisto;
+        if (cl.modality === "EMBRYO") return ct.isEmbryo;
+        if (cl.modality === "GROSS") return !ct.isHisto && !ct.isEmbryo;
+        return true;
+      });
+      if (!pool.length) return;
+
+      const isSingle = cl.tokens.length === 1;
+      const scored = [];
+      pool.forEach((ct) => {
+        // When modality is strict (HISTO/EMBRYO), skip mixed umbrella titles (e.g. AN43) while keeping pure section titles (e.g. Prenatal Diagnosis)
+        const isMixedTitle = /\b(joints|radiography|surface marking)\b/.test(ct.title);
+        const hay = (cl.modality === "HISTO" || cl.modality === "EMBRYO")
+          ? (isMixedTitle ? ct.desc : ct.full)
+          : ct.full;
+        const phraseHit = !isSingle && hasPhraseMatch(hay, cl.tokens);
+        const matchedToks = cl.tokens.filter((t) => hasWordMatch(hay, t));
+        if (!matchedToks.length) return;
+
+        const headHit = hasWordMatch(hay, cl.head);
+        const idfSum = matchedToks.reduce((a, t) => a + getIdf(t), 0);
+        const maxIdf = Math.max(...matchedToks.map(getIdf));
+
+        let accept = false;
+        if (phraseHit) {
+          accept = true;
+        } else if (isSingle) {
+          // Single-term clause: require word-boundary match (already modality-gated if HISTO/EMBRYO/GROSS)
+          accept = true;
+        } else if (matchedToks.length >= 2) {
+          accept = true;
+        } else if (cl.modality && headHit && maxIdf >= 2.2) {
+          // Modality-gated clause where modifier was generic/implicit (e.g. "large artery" -> "artery", "sympathetic ganglion" -> "ganglia")
+          accept = true;
+        } else if (!cl.modality && headHit && maxIdf >= 4.0) {
+          // Unqualified rare medical noun (prevents generic "arch" from pulling "arches of the foot"!)
+          accept = true;
+        }
+
+        if (accept) {
+          scored.push({
+            c: ct.c,
+            score: (phraseHit ? 10 : 0) + matchedToks.length * 3 + idfSum + (headHit ? 1.5 : 0),
+          });
+        }
+      });
+
+      // If exact phrase hits exist for this clause, prefer them (avoid adding weaker partial noise)
+      if (scored.length) {
+        const topScore = Math.max(...scored.map((x) => x.score));
+        scored
+          .filter((x) => x.score >= topScore * 0.55 || x.score >= 8)
+          .forEach((x) => matchedMap.set(x.c.code, x.c));
+      }
+    });
+
+    return { matched: Array.from(matchedMap.values()), clauses };
   }
 
   /** Build 12-week (84-day) activity heatmap & 30-day subject balance from existing data. */
@@ -402,9 +638,10 @@
     words.forEach((w) => {
       expanded.add(w);
       if (SYN[w]) SYN[w].forEach((s) => expanded.add(s));
-      // Light stem for common suffixes (plural / -ology / -tion)
+      // Light stem for common suffixes (plural / -ology / -ches -> -ch)
       if (w.length >= 6 && w.endsWith("ology")) expanded.add(w.slice(0, -5));
       else if (w.length >= 5 && w.endsWith("ies")) expanded.add(w.slice(0, -3) + "y");
+      else if (w.length >= 5 && /(ch|sh|x|ss|z)es$/.test(w)) expanded.add(w.slice(0, -2));
       else if (w.length >= 5 && w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us") && !w.endsWith("is")) expanded.add(w.slice(0, -1));
     });
     return Array.from(expanded);
@@ -1658,32 +1895,22 @@
       });
     }
 
-    // Keyword match against CBME topicTitle & description when user typed topic names (skipped if exact codes given)
+    // Clause-aware, CBME-PDF-modality-gated & word-boundary-safe keyword matching (no substring collisions or sole/surface leakage!)
     let kwCompHits = 0;
-    if (!useExplicitCodesOnly && userKeywords.length > 0) {
-      // Score matches: require >= 1 hit on topicTitle OR >= 2 hits across topicTitle + description
-      sComps.forEach((c) => {
+    const directClauseText = String(exam.codesText || "").trim();
+    const titleClauseText = String(exam.name || "").trim();
+    const noteClauseText = String(exam.notes || "").trim();
+    if (!useExplicitCodesOnly && (directClauseText || userKeywords.length > 0)) {
+      const targetText = directClauseText || [titleClauseText, noteClauseText].filter(Boolean).join(", ");
+      const res = matchSyllabusTextToComps(targetText, sComps);
+      res.matched.forEach((c) => {
         if (matchedMap.has(c.code)) return;
-        const titleHay = c.topicTitle.toLowerCase();
-        const descHay = c.description.toLowerCase();
-        let titleHits = 0;
-        let descHits = 0;
-        directKw.forEach((k) => {
-          if (titleHay.includes(k)) titleHits += 2;
-          else if (descHay.includes(k)) descHits += 1;
-        });
-        [...titleKw, ...noteKw].forEach((k) => {
-          if (titleHay.includes(k)) titleHits += 1;
-          else if (descHay.includes(k)) descHits += 1;
-        });
-        if (titleHits >= 1 || descHits >= 2 || (directKw.length > 0 && descHits >= 1)) {
-          matchedMap.set(c.code, c);
-          kwCompHits++;
-        }
+        matchedMap.set(c.code, c);
+        kwCompHits++;
       });
       if (kwCompHits > 0) {
-        const preview = (directKw.length ? directKw : userKeywords).slice(0, 3).join(", ");
-        matchReasons.push(`keywords: "${preview}"`);
+        const preview = res.clauses.slice(0, 3).map((cl) => `${cl.modality ? cl.modality + ":" : ""}${cl.tokens.join(" ")}`).join(", ");
+        matchReasons.push(`filtered "${preview}"`);
       }
     }
 
@@ -2084,11 +2311,18 @@
       }
     }
 
-    // 3) Check if query contains a specific week/ordinal plus non-filler words (handled by alias above);
-    // otherwise require all meaningful tokens to match (prefix-friendly for plurals/stems).
-    const tokens = normQ.split(" ").filter((t) => t.length >= 2 && !TODO_SEARCH_STOP.has(t));
-    if (!tokens.length) return false;
-    return tokens.every((tok) => norm.includes(tok) || compactCode.includes(tok));
+    // 3) Modality-gated check: if query asks for histology/microanatomy/embryology, enforce matching CBME PDF section
+    const qMod = detectModalityCue(normQ);
+    if (qMod && comp) {
+      if (qMod === "HISTO" && !isHistologyCompetency(comp)) return false;
+      if (qMod === "EMBRYO" && !isEmbryologyCompetency(comp)) return false;
+      if (qMod === "GROSS" && (isHistologyCompetency(comp) || isEmbryologyCompetency(comp))) return false;
+    }
+
+    // 4) Otherwise require all meaningful tokens to match on WORD BOUNDARIES (prevents "face" hitting "surface", etc.)
+    const tokens = normQ.split(" ").filter((t) => t.length >= 2 && !TODO_SEARCH_STOP.has(t) && !SYLLABUS_FILLER_STOP.has(t));
+    if (!tokens.length) return !!qMod;
+    return tokens.every((tok) => hasWordMatch(norm, tok) || compactCode.includes(tok));
   }
 
   /** Search full CBME 2024 syllabus for competencies not already in the active subject queue (e.g. unscheduled AN79). */
@@ -3102,6 +3336,9 @@
     isPracticalType,
     isPracticalCompetency,
     isHistologyCompetency,
+    isEmbryologyCompetency,
+    parseSyllabusClauses,
+    matchSyllabusTextToComps,
     buildHeatmapData,
     buildICS,
     daysBetween,
