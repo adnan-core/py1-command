@@ -1856,8 +1856,12 @@
   function renderDashboard(ev, st) {
     const totalComps = ui.data.competencies.competencies.length;
     const totalStudied = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].studiedPlus, 0);
+    const totalTaught = Engine.SUBJECTS.reduce((a, s) => a + (ev.subjectStats[s].taughtCount || 0), 0);
+    const totalTaughtStudied = Engine.SUBJECTS.reduce((a, s) => a + (ev.subjectStats[s].taughtStudiedPlus || 0), 0);
     const totalHot = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotTotal, 0);
     const totalHotDone = Engine.SUBJECTS.reduce((a, s) => a + ev.subjectStats[s].hotDone, 0);
+    const totalTaughtHot = Engine.SUBJECTS.reduce((a, s) => a + (ev.subjectStats[s].taughtHotTotal || 0), 0);
+    const totalTaughtHotDone = Engine.SUBJECTS.reduce((a, s) => a + (ev.subjectStats[s].taughtHotDone || 0), 0);
 
     const hr = new Date().getHours();
     const greet = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
@@ -1880,7 +1884,7 @@
         <div>
           <span class="desk-greeting">${greet}, ${esc(st.profile.name)} · ${ev.isVacation ? "Vacation Mode" : "Class Mode"}</span>
           <h1 class="page-title">${esc(phaseNote)}</h1>
-          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v22</span></p>
+          <p class="page-sub">MTMC Jamshedpur · <span class="mono">Batch ${esc(ev.batch)}</span> · Ref <span class="mono">${esc(ev.refDate)}</span> · Target <span class="mono">${st.profile.targetScore}%</span> · <span class="mono">v23</span></p>
           <div class="row-meta" style="margin-top:7px;">
             <button class="btn btn-xs btn-active" id="dashOpenSprintBtn">90D Sprint${ev.sprintPlan?.examPlans?.length ? ` (${ev.sprintPlan.examPlans.length})` : ""}</button>
             <button class="btn btn-xs" id="dashOpenPracBtn">Practical Drill</button>
@@ -1896,7 +1900,7 @@
       <div class="hero-grid">
         <div class="level-box">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span class="label" style="margin:0;">Readiness Score</span>
+            <span class="label" style="margin:0;">Readiness (Taught So Far)</span>
             <span class="dot ${ev.overallScore >= 60 ? "dot-ok" : ev.overallScore >= 40 ? "dot-warn" : "dot-danger"} dot-pulse"></span>
           </div>
           <div style="display:flex;align-items:baseline;gap:8px;">
@@ -1906,6 +1910,7 @@
           <div class="bar bar-lg"><div class="bar-fill ${barClsForPct(ev.overallScore)}" style="width:${ev.overallScore}%"></div></div>
           <div><span class="badge ${ev.overallTier.cls}" style="font-size:11px;padding:3px 7px;">${esc(ev.overallTier.label)}</span></div>
           <div class="text-2" style="font-size:12px;">${esc(ev.overallTier.verdict)}</div>
+          <div class="mono muted" style="font-size:10px;">Full year: ${totalStudied}/${totalComps} CBME · ${totalHotDone}/${totalHot} HOT PYQ</div>
         </div>
 
         <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
@@ -1915,12 +1920,12 @@
               <div class="kpi-lbl">Weighted Marks (${ev.overallMarks.count})</div>
             </div>
             <div class="kpi-cell">
-              <div class="kpi-val">${totalStudied}<span class="muted" style="font-size:12px;">/${totalComps}</span></div>
-              <div class="kpi-lbl">CBME Studied+</div>
+              <div class="kpi-val">${totalTaught > 0 ? totalTaughtStudied : totalStudied}<span class="muted" style="font-size:12px;">/${totalTaught > 0 ? totalTaught : totalComps}</span></div>
+              <div class="kpi-lbl">Taught CBME (Yr: ${totalStudied}/${totalComps})</div>
             </div>
             <div class="kpi-cell">
-              <div class="kpi-val">${totalHotDone}<span class="muted" style="font-size:12px;">/${totalHot}</span></div>
-              <div class="kpi-lbl">HOT PYQs Done</div>
+              <div class="kpi-val">${totalTaughtHot > 0 ? totalTaughtHotDone : totalHotDone}<span class="muted" style="font-size:12px;">/${totalTaughtHot > 0 ? totalTaughtHot : totalHot}</span></div>
+              <div class="kpi-lbl">Taught HOT (Yr: ${totalHotDone}/${totalHot})</div>
             </div>
             <div class="kpi-cell">
               <div class="kpi-val" style="color:${ev.backlogCount > 10 ? "var(--danger)" : ev.backlogCount > 0 ? "var(--warn)" : "var(--ok)"}">${ev.backlogCount}</div>
@@ -1931,6 +1936,10 @@
           <div class="grid grid-3" style="gap:10px;">
             ${Engine.SUBJECTS.map((s) => {
               const ss = ev.subjectStats[s];
+              const dispDone = ss.taughtCount > 0 ? ss.taughtStudiedPlus : ss.studiedPlus;
+              const dispTot = ss.taughtCount > 0 ? ss.taughtCount : ss.compTotal;
+              const dispHotDone = ss.taughtHotTotal > 0 ? ss.taughtHotDone : ss.hotDone;
+              const dispHotTot = ss.taughtHotTotal > 0 ? ss.taughtHotTotal : ss.hotTotal;
               return `
                 <div class="subj-card ${s.toLowerCase()}" data-jump-subj-cbme="${s}" title="Open ${ss.name} competencies">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
@@ -1945,10 +1954,11 @@
                   </div>
                   <div class="bar"><div class="bar-fill ${s.toLowerCase()}" style="width:${ss.readiness}%"></div></div>
                   <div class="mono muted" style="font-size:10px;margin-top:6px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;">
-                    <span>${ss.studiedPlus}/${ss.compTotal} read</span>
-                    <span>${ss.hotDone}/${ss.hotTotal} HOT</span>
+                    <span>${dispDone}/${dispTot} taught</span>
+                    <span>${dispHotDone}/${dispHotTot} HOT</span>
                     <span>${ss.backlogCount} gap</span>
                   </div>
+                  <div class="mono muted" style="font-size:9px;margin-top:2px;opacity:.8;">Yr: ${ss.studiedPlus}/${ss.compTotal} CBME · ${ss.hotDone}/${ss.hotTotal} HOT</div>
                 </div>
               `;
             }).join("")}
@@ -2283,7 +2293,10 @@
 
           ${(ev.dueRevisions.length || (ev.duePyqRevisions && ev.duePyqRevisions.length) || (ev.dueLadderRevisions && ev.dueLadderRevisions.length)) ? `
             <div class="card">
-              <div class="card-head"><h2 class="card-title">Smart Spaced Revision Due (3-7-14-30d)</h2></div>
+              <div class="card-head">
+                <h2 class="card-title">Smart Spaced Revision Due (3-7-14-30d)</h2>
+                ${ev.dueRevisionsDeferred > 0 ? `<span class="badge badge-cold" title="Daily stagger cap active so bulk-rated topics don't pile up on one day">+${ev.dueRevisionsDeferred} staggered</span>` : ""}
+              </div>
               <div style="display:flex;flex-wrap:wrap;gap:5px;">
                 ${ev.dueRevisions.map((r) => `<span class="chip-code" data-open-comp="${esc(r.code)}" style="${r.ratio >= 2 ? "border-color:var(--warn);color:var(--warn);" : ""}">${esc(r.code)} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}
                 ${(ev.duePyqRevisions || []).map((r) => `<span class="chip-code" data-ex-open-pyq="${esc(r.topName)}" data-ex-pyq-subj="${esc(r.subj)}" style="border-color:var(--danger);color:var(--danger);">PYQ: ${esc(r.topName.slice(0, 22))} · L${r.level} (${r.age}d/${r.interval}d)</span>`).join("")}

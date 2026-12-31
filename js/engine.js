@@ -684,20 +684,20 @@
     return { lvl: 1, label: "LVL 1 · Foundation Needed", cls: "badge-danger", verdict: "Early stage or high-risk gap. Pick the top 3 high-priority items below and knock them out daily." };
   }
 
-  /** Level-based spaced-repetition interval in days (3d → 7d → 14d → 30d; tightened on PASS RISK). */
-  function recallIntervalDays(level, isUrgentSubj) {
+  /** Level-based spaced-repetition interval in days (3d → 7d → 14d → 30d; steady, no pass-risk tightening). */
+  function recallIntervalDays(level) {
     if (level <= 0) return 0;
     if (level === 1) return 3;
-    if (level === 2) return isUrgentSubj ? 5 : 7;
-    if (level === 3) return isUrgentSubj ? 10 : 14;
-    return isUrgentSubj ? 21 : 30;
+    if (level === 2) return 7;
+    if (level === 3) return 14;
+    return 30;
   }
 
-  function pyqRecallIntervalDays(level, isUrgentSubj) {
+  function pyqRecallIntervalDays(level) {
     if (level <= 0) return 0;
     if (level === 1) return 3;
-    if (level === 2) return isUrgentSubj ? 5 : 7;
-    return isUrgentSubj ? 10 : 14;
+    if (level === 2) return 7;
+    return 14;
   }
 
   function priorityGrade(score) {
@@ -1619,11 +1619,16 @@
     const validCodeSet = new Set(allValidCodes);
     const anyValidSet = new Set(data.competencies.competencies.map((c) => c.code));
 
+    // Explicit codes entered in codesText take strict precedence over topic checkboxes (prevents OR-expansion!)
+    const explicitCodesList = parseCodesFromText(exam.codesText || "", allValidCodes);
+    const explicitCodes = new Set(explicitCodesList.filter((c) => validCodeSet.has(c)));
+    const useExplicitCodesOnly = explicitCodes.size > 0;
+
     // Combine codes from codesText, name, and notes (normalizes BC 15.1 == BC15.1, expands ranges)
     const combinedCodeInput = [exam.codesText || "", exam.name || "", exam.notes || ""].join(" , ");
     const parsedCodesList = parseCodesFromText(combinedCodeInput, allValidCodes);
     const parsedCodes = new Set(parsedCodesList.filter((c) => validCodeSet.has(c)));
-    const unmatchedCodes = parsedCodesList.filter((c) => !anyValidSet.has(c));
+    const unmatchedCodes = (useExplicitCodesOnly ? explicitCodesList : parsedCodesList).filter((c) => !anyValidSet.has(c));
 
     // Explicit CBME topic checkboxes
     const topicSet = new Set((exam.topicNums || []).map(Number));
@@ -1634,21 +1639,28 @@
     const noteKw = extractTopicKeywords(exam.notes || "");
     const userKeywords = Array.from(new Set([...directKw, ...titleKw, ...noteKw]));
 
-    // Match CBME competencies via ALL signals combined
+    // Match CBME competencies: strict explicit codes if provided, otherwise combine signals
     const matchedMap = new Map();
     const matchReasons = [];
-    if (topicSet.size > 0) matchReasons.push(`${topicSet.size} topic(s)`);
-    if (parsedCodes.size > 0) matchReasons.push(`${parsedCodes.size} code(s)`);
+    if (useExplicitCodesOnly) {
+      matchReasons.push(`${explicitCodes.size} exact code(s)`);
+      sComps.forEach((c) => {
+        if (explicitCodes.has(c.code)) matchedMap.set(c.code, c);
+      });
+    } else {
+      if (topicSet.size > 0) matchReasons.push(`${topicSet.size} topic(s)`);
+      if (parsedCodes.size > 0) matchReasons.push(`${parsedCodes.size} code(s)`);
 
-    sComps.forEach((c) => {
-      if (topicSet.has(c.topicNum) || parsedCodes.has(c.code)) {
-        matchedMap.set(c.code, c);
-      }
-    });
+      sComps.forEach((c) => {
+        if (topicSet.has(c.topicNum) || parsedCodes.has(c.code)) {
+          matchedMap.set(c.code, c);
+        }
+      });
+    }
 
-    // Keyword match against CBME topicTitle & description when user typed topic names
+    // Keyword match against CBME topicTitle & description when user typed topic names (skipped if exact codes given)
     let kwCompHits = 0;
-    if (userKeywords.length > 0) {
+    if (!useExplicitCodesOnly && userKeywords.length > 0) {
       // Score matches: require >= 1 hit on topicTitle OR >= 2 hits across topicTitle + description
       sComps.forEach((c) => {
         if (matchedMap.has(c.code)) return;
@@ -2144,10 +2156,11 @@
       const sMarks = state.marks.filter((m) => m.subject === subj);
       const mInfo = computeWeightedMarks(sMarks, refDate);
 
-      // Competency mastery (core weighted 1.4x)
+      // Competency mastery (core weighted 1.4x) — tracked for both FULL YEAR and TAUGHT-SO-FAR
       let cEarned = 0, cTotal = 0;
+      let tcEarned = 0, tcTotal = 0;
       let mastered = 0, studiedPlus = 0, unseen = 0;
-      let taughtCount = 0, taughtMastered = 0, backlogCount = 0;
+      let taughtCount = 0, taughtMastered = 0, taughtStudiedPlus = 0, taughtUnseen = 0, backlogCount = 0;
       let upcomingCount = 0, upcomingPrepped = 0;
 
       sComps.forEach((c) => {
@@ -2163,7 +2176,11 @@
         if (si) {
           if (si.status === "taught" || si.status === "today") {
             taughtCount++;
+            tcEarned += (lv / 4) * w;
+            tcTotal += w;
             if (lv >= 3) taughtMastered++;
+            if (lv >= 2) taughtStudiedPlus++;
+            if (lv === 0) taughtUnseen++;
             if (lv <= 1) backlogCount++;
           } else if (si.status === "upcoming") {
             upcomingCount++;
@@ -2173,10 +2190,14 @@
       });
 
       const compPct = cTotal > 0 ? (cEarned / cTotal) * 100 : 0;
+      const taughtCompPct = tcTotal > 0 ? (tcEarned / tcTotal) * 100 : compPct;
 
-      // PYQ coverage (HOT=3, WARM=2, COLD=1)
+      // PYQ coverage (HOT=3, WARM=2, COLD=1) — tracked for both FULL YEAR and TAUGHT CHAPTERS
+      const taughtPyqChaps = getTaughtPyqChapterSet(subj, schedIdx);
       let pEarned = 0, pTotal = 0, hotTotal = 0, hotDone = 0, topicTotal = 0;
+      let tpEarned = 0, tpTotal = 0, taughtHotTotal = 0, taughtHotDone = 0, taughtTopicTotal = 0;
       (pyqs[subj]?.chapters || []).forEach((ch) => {
+        const isTaughtChap = taughtPyqChaps && taughtPyqChaps.size > 0 && taughtPyqChaps.has(ch.chapter);
         ch.topics.forEach((t) => {
           topicTotal++;
           const key = makePyqKey(subj, ch.chapter, t.topic);
@@ -2188,23 +2209,32 @@
             hotTotal++;
             if (lv >= 2) hotDone++;
           }
+          if (isTaughtChap) {
+            taughtTopicTotal++;
+            tpEarned += (lv / 3) * w;
+            tpTotal += w;
+            if (t.tier === "HOT") {
+              taughtHotTotal++;
+              if (lv >= 2) taughtHotDone++;
+            }
+          }
         });
       });
       const pyqPct = pTotal > 0 ? (pEarned / pTotal) * 100 : 0;
+      const taughtPyqPct = tpTotal > 0 ? (tpEarned / tpTotal) * 100 : pyqPct;
 
-      // Class sync score: based on taught competencies studied (>=2) + ahead bonus
-      const taughtSyncPct = taughtCount > 0 ? (sComps.filter((c) => {
-        const si = schedIdx.map[c.code];
-        return si && (si.status === "taught" || si.status === "today") && ((state.mastery[c.code]?.level) || 0) >= 2;
-      }).length / taughtCount) * 100 : compPct;
+      // Class sync score: taught competencies studied (>=2) / taughtCount
+      const taughtSyncPct = taughtCount > 0 ? (taughtStudiedPlus / taughtCount) * 100 : compPct;
 
-      // Combined Readiness Score (transparent formula)
+      // Combined Readiness Score — scoped to TAUGHT-SO-FAR progress with balanced Marks weight
+      const activeCompPct = taughtCount > 0 ? taughtCompPct : compPct;
+      const activePyqPct = taughtTopicTotal > 0 ? taughtPyqPct : pyqPct;
       let readiness;
       if (mInfo.pct !== null) {
-        readiness = 0.42 * mInfo.pct + 0.28 * compPct + 0.20 * pyqPct + 0.10 * taughtSyncPct;
+        readiness = 0.25 * mInfo.pct + 0.40 * activeCompPct + 0.25 * activePyqPct + 0.10 * taughtSyncPct;
       } else {
-        // Without marks yet, reweight cleanly over curriculum/PYQ/sync
-        readiness = 0.48 * compPct + 0.34 * pyqPct + 0.18 * taughtSyncPct;
+        // Without marks yet, reweight cleanly over taught curriculum / PYQ / sync
+        readiness = 0.53 * activeCompPct + 0.33 * activePyqPct + 0.14 * taughtSyncPct;
       }
 
       // Attendance
@@ -2220,19 +2250,26 @@
         marks: mInfo,
         compTotal: sComps.length,
         compPct: Math.round(compPct * 10) / 10,
+        taughtCompPct: Math.round(taughtCompPct * 10) / 10,
         mastered,
         studiedPlus,
         unseen,
         taughtCount,
         taughtMastered,
+        taughtStudiedPlus,
+        taughtUnseen,
         backlogCount,
         upcomingCount,
         upcomingPrepped,
         taughtSyncPct: Math.round(taughtSyncPct * 10) / 10,
         pyqPct: Math.round(pyqPct * 10) / 10,
+        taughtPyqPct: Math.round(taughtPyqPct * 10) / 10,
         topicTotal,
         hotTotal,
         hotDone,
+        taughtTopicTotal,
+        taughtHotTotal,
+        taughtHotDone,
         thAttPct,
         prAttPct,
         passRisk: (mInfo.theoryPct !== null && mInfo.theoryPct < 40) || (mInfo.practicalPct !== null && mInfo.practicalPct < 40) || (mInfo.pct !== null && mInfo.pct < 50),
@@ -2590,22 +2627,34 @@
       });
     });
 
-    // 4. Smart spaced-repetition revisions (3d → 7d → 14d → 30d across CBME, PYQs & weak/custom items)
-    const dueRevisions = Object.entries(state.mastery)
+    // 4. Smart spaced-repetition revisions (steady 3d → 7d → 14d → 30d; daily stagger cap prevents revision bombs!)
+    const DAILY_DUE_REV_CAP = 5;
+    const DAILY_DUE_PYQ_CAP = 3;
+    const DAILY_DUE_LADDER_CAP = 2;
+    const compByCode = {};
+    comps.forEach((c) => { compByCode[c.code] = c; });
+
+    const allDueRevisions = Object.entries(state.mastery)
       .filter(([_, v]) => v.level >= 1 && v.revisedAt)
       .map(([code, v]) => {
-        const subj = code.slice(0, 2);
-        const urgentSubj = !!(subjectStats[subj]?.passRisk);
-        const interval = recallIntervalDays(v.level, urgentSubj);
+        const comp = compByCode[code];
+        const interval = recallIntervalDays(v.level);
         const age = daysBetween(v.revisedAt, refDate);
-        return { code, age, level: v.level, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
+        return { code, age, level: v.level, interval, core: !!(comp && comp.core), overdue: age - interval, ratio: age / Math.max(1, interval) };
       })
       .filter((r) => r.age >= r.interval)
-      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
-      .slice(0, 8);
+      .sort((a, b) => {
+        if (Math.abs(b.ratio - a.ratio) > 1e-6) return b.ratio - a.ratio;
+        if (a.core !== b.core) return a.core ? -1 : 1;
+        if (a.level !== b.level) return a.level - b.level;
+        return compareCompCode(a.code, b.code);
+      });
+    const dueRevisionsTotal = allDueRevisions.length;
+    const dueRevisions = allDueRevisions.slice(0, DAILY_DUE_REV_CAP);
+    const dueRevisionsDeferred = Math.max(0, dueRevisionsTotal - dueRevisions.length);
 
     dueRevisions.slice(0, 3).forEach((r) => {
-      const comp = comps.find((c) => c.code === r.code);
+      const comp = compByCode[r.code];
       if (!comp) return;
       const nextLv = Math.min(4, r.level + 1);
       queue.push({
@@ -2623,22 +2672,22 @@
       });
     });
 
-    // 4b. Due PYQ revisions (Read -> 3d -> Written -> 7d -> Ready -> 14d)
-    const duePyqRevisions = Object.entries(state.pyqStatus || {})
+    // 4b. Due PYQ revisions (Read -> 3d -> Written -> 7d -> Ready -> 14d; staggered daily cap)
+    const allDuePyqRevisions = Object.entries(state.pyqStatus || {})
       .filter(([_, v]) => v && v.level >= 1 && v.practicedAt)
       .map(([key, v]) => {
         const parts = key.split("::");
         const subj = parts[0] || "PY";
         const chap = parts[1] || "";
         const topName = parts.slice(2).join("::") || key;
-        const urgentSubj = !!(subjectStats[subj]?.passRisk);
-        const interval = pyqRecallIntervalDays(v.level, urgentSubj);
+        const interval = pyqRecallIntervalDays(v.level);
         const age = daysBetween(v.practicedAt, refDate);
         return { key, subj, chap, topName, age, level: v.level, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
       })
       .filter((r) => r.age >= r.interval)
-      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
-      .slice(0, 6);
+      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue || a.key.localeCompare(b.key));
+    const duePyqRevisionsTotal = allDuePyqRevisions.length;
+    const duePyqRevisions = allDuePyqRevisions.slice(0, DAILY_DUE_PYQ_CAP);
 
     duePyqRevisions.slice(0, 2).forEach((r) => {
       const nextLv = Math.min(3, r.level + 1);
@@ -2659,19 +2708,18 @@
       });
     });
 
-    // 4c. Due weak-area & custom-task revisions (revLadder: L1=3d -> L2=7d -> L3=14d -> L4=30d)
-    const dueLadderRevisions = Object.entries(state.revLadder || {})
+    // 4c. Due weak-area & custom-task revisions (revLadder: L1=3d -> L2=7d -> L3=14d -> L4=30d; staggered daily cap)
+    const allDueLadderRevisions = Object.entries(state.revLadder || {})
       .filter(([_, v]) => v && v.level >= 1 && v.level < 4 && v.revisedAt)
       .map(([lid, v]) => {
-        const subj = v.subject || "PY";
-        const urgentSubj = !!(subjectStats[subj]?.passRisk);
-        const interval = recallIntervalDays(v.level, urgentSubj);
+        const interval = recallIntervalDays(v.level);
         const age = daysBetween(v.revisedAt, refDate);
         return { lid, ...v, age, interval, overdue: age - interval, ratio: age / Math.max(1, interval) };
       })
       .filter((r) => r.age >= r.interval)
-      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue)
-      .slice(0, 6);
+      .sort((a, b) => b.ratio - a.ratio || b.overdue - a.overdue || a.lid.localeCompare(b.lid));
+    const dueLadderRevisionsTotal = allDueLadderRevisions.length;
+    const dueLadderRevisions = allDueLadderRevisions.slice(0, DAILY_DUE_LADDER_CAP);
 
     dueLadderRevisions.slice(0, 2).forEach((r) => {
       const nextLv = Math.min(4, r.level + 1);
@@ -3030,8 +3078,12 @@
       upcomingSessions: upcomingSessions.slice(0, 12),
       recentTaught: recentTaught.slice(0, 10),
       dueRevisions,
+      dueRevisionsTotal,
+      dueRevisionsDeferred,
       duePyqRevisions,
+      duePyqRevisionsTotal,
       dueLadderRevisions,
+      dueLadderRevisionsTotal,
       advice,
       examAnalyses,
       nextExam,
